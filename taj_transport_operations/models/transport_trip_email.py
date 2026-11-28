@@ -272,7 +272,8 @@ class TajTransportTrip(models.Model):
                     sheet.freeze_panes(1, 0)
                     sheet.autofilter(0, 0, len(table["rows"]), len(table["headers"]) - 1)
 
-            self._write_milestone_comparison(workbook, report["comparison"], header)
+            if comparison_only:
+                self._write_milestone_comparison(workbook, report["comparison"], header)
         return output.getvalue()
 
     def _write_milestone_comparison(self, workbook, table, header):

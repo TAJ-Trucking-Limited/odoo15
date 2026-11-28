@@ -51,7 +51,7 @@
                     <page string="Checkpoints" name="checkpoints" invisible="comparison_only">
                         <field name="checkpoints_html" widget="html" nolabel="1"/>
                     </page>
-                    <page string="Milestone Comparison" name="milestone_comparison">
+                    <page string="Milestone Comparison" name="milestone_comparison" invisible="not comparison_only">
                         <field name="comparison_html" widget="html" nolabel="1"/>
                     </page>
                 </notebook>

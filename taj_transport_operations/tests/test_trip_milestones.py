@@ -51,6 +51,24 @@ class TestTripMilestones(TajTransportPhase3Case):
     # ------------------------------------------------------------------
     # Manual workflow
     # ------------------------------------------------------------------
+    def test_missing_planned_departure_uses_actual_start_for_checkpoint_schedule(self):
+        trip = self._ready_trip(self._route("Actual start baseline"))
+        trip.write({"planned_departure_at": False})
+        self.assertFalse(any(trip.milestone_ids.mapped("planned_arrival_at")))
+        departure = fields.Datetime.now() - timedelta(hours=1)
+        trip.action_start_trip(actual_start_at=departure)
+        self.assertFalse(trip.planned_departure_at)
+        for milestone in trip.milestone_ids:
+            self.assertEqual(milestone.planned_arrival_at, departure + timedelta(hours=milestone.planned_offset_hours))
+            self.assertFalse(milestone.actual_arrival_at)
+
+    def test_explicit_planned_departure_remains_checkpoint_baseline(self):
+        trip = self._ready_trip(self._route("Explicit planning baseline"))
+        planned = trip.planned_departure_at
+        trip.action_start_trip(actual_start_at=fields.Datetime.now() - timedelta(hours=1))
+        for milestone in trip.milestone_ids:
+            self.assertEqual(milestone.planned_arrival_at, planned + timedelta(hours=milestone.planned_offset_hours))
+
     def test_new_manual_checkpoint_requires_a_type_in_api_and_wizard(self):
         trip = self._checkpoint_trip("REQUIRED-MANUAL-TYPE", state="draft")
         original_count = len(trip.milestone_ids)

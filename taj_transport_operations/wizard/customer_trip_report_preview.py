@@ -30,11 +30,12 @@ class TajTransportCustomerReportPreview(models.TransientModel):
         filename = MILESTONE_REPORT_FILENAME if comparison_only else CUSTOMER_REPORT_FILENAME
         values = {
             "comparison_only": comparison_only,
-            "comparison_html": self._render_table(report["comparison"]),
             "report_file": b64encode(trips._render_customer_trip_workbook(report, comparison_only)),
             "filename": filename.format(fields.Datetime.now()),
         }
-        if not comparison_only:
+        if comparison_only:
+            values["comparison_html"] = self._render_table(report["comparison"])
+        else:
             customer = trips.commercial_partner_id
             primary, cc = customer._customer_trip_report_recipients()
             values.update({

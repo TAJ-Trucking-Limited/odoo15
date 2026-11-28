@@ -67,6 +67,8 @@ class TestTripEmailUpdates(TajTransportPhase3Case):
         with ZipFile(BytesIO(mail.attachment_ids.raw)) as workbook:
             strings = workbook.read("xl/sharedStrings.xml").decode()
             self.assertIn("xl/worksheets/sheet2.xml", workbook.namelist())
+            self.assertNotIn(b'name="Milestone Comparison"', workbook.read("xl/workbook.xml"))
+            self.assertNotIn("xl/worksheets/sheet3.xml", workbook.namelist())
         self.assertIn(first.name, strings)
         self.assertIn(second.name, strings)
         self.assertIn("Kasumbalesa border", strings)
@@ -92,10 +94,13 @@ class TestTripEmailUpdates(TajTransportPhase3Case):
         with freeze_time(second_border.planned_arrival_at):
             second_border._record_arrival(second_border.planned_arrival_at)
 
-        content = (first | second)._render_customer_trip_report("Africa/Dar_es_Salaam")
+        trips = first | second
+        content = trips._render_customer_trip_workbook(
+            trips._prepare_customer_trip_report("Africa/Dar_es_Salaam"), comparison_only=True,
+        )
         with ZipFile(BytesIO(content)) as workbook:
             self.assertIn(b'name="Milestone Comparison"', workbook.read("xl/workbook.xml"))
-            sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet3.xml"))
+            sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
             strings = ElementTree.fromstring(workbook.read("xl/sharedStrings.xml"))
             styles = workbook.read("xl/styles.xml")
         cells = {}
@@ -149,8 +154,8 @@ class TestTripEmailUpdates(TajTransportPhase3Case):
         self.assertIn(trip.name, preview.trips_html)
         self.assertNotIn(other.name, preview.trips_html)
         self.assertIn("Kasumbalesa border", preview.checkpoints_html)
-        self.assertIn("+1.50", preview.comparison_html)
-        for report_html in (preview.trips_html, preview.checkpoints_html, preview.comparison_html):
+        self.assertFalse(preview.comparison_html)
+        for report_html in (preview.trips_html, preview.checkpoints_html):
             table = html.fromstring(report_html).xpath("//div[contains(@class, 'o_taj_report_preview')]/table")
             self.assertEqual(len(table), 1)
             self.assertNotIn("text-nowrap", table[0].classes)
@@ -159,8 +164,8 @@ class TestTripEmailUpdates(TajTransportPhase3Case):
         self.assertEqual(map_cell.xpath("./a/@href"), [map_url])
         data = b64decode(preview.report_file)
         with ZipFile(BytesIO(data)) as workbook:
-            self.assertIn(b'name="Milestone Comparison"', workbook.read("xl/workbook.xml"))
-            self.assertIn(b">1.5<", workbook.read("xl/worksheets/sheet3.xml"))
+            self.assertNotIn(b'name="Milestone Comparison"', workbook.read("xl/workbook.xml"))
+            self.assertNotIn("xl/worksheets/sheet3.xml", workbook.namelist())
         self.assertEqual(preview.action_download_xlsx()["target"], "download")
         binary = self.env["ir.binary"].with_user(self.dispatcher)
         record = binary._find_record(res_model=preview._name, res_id=preview.id, field="report_file")

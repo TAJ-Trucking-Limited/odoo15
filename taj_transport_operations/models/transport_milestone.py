@@ -160,8 +160,9 @@ class TajTransportMilestone(models.Model):
         compute="_compute_planned_arrival_at",
         store=True,
         help="Planning hint derived from the trip's planned departure plus "
-        "the template's planned offset. It follows replanning and is "
-        "never an actual event.",
+        "the template's planned offset. If no planned departure was set, "
+        "the actual start of a started trip is used as the planning baseline. "
+        "It is never an actual checkpoint event.",
     )
     latitude = fields.Float(digits=(10, 7), readonly=True)
     longitude = fields.Float(digits=(10, 7), readonly=True)
@@ -227,10 +228,12 @@ class TajTransportMilestone(models.Model):
         compute="_compute_event_count",
     )
 
-    @api.depends("trip_id.planned_departure_at", "planned_offset_hours")
+    @api.depends("trip_id.planned_departure_at", "trip_id.actual_departure_at",
+                 "trip_id.started_at", "planned_offset_hours")
     def _compute_planned_arrival_at(self):
         for milestone in self:
-            departure = milestone.trip_id.planned_departure_at
+            trip = milestone.trip_id
+            departure = trip.planned_departure_at or (trip.actual_departure_at if trip.started_at else False)
             if departure:
                 # A zero offset means "at departure", not "not planned".
                 milestone.planned_arrival_at = departure + timedelta(
