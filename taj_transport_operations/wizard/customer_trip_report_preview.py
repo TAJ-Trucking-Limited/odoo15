@@ -3,6 +3,8 @@
 from base64 import b64encode
 from datetime import datetime
 
+from markupsafe import Markup
+
 from odoo import api, fields, models
 
 from ..models.transport_trip_email import CUSTOMER_REPORT_FILENAME, REPORT_XLSX_MIMETYPE
@@ -25,7 +27,18 @@ class TajTransportCustomerReportPreview(models.TransientModel):
     filename = fields.Char(readonly=True)
 
     @api.model
-    def _create_preview(self, trips, timezone, comparison_only=False):
+    def _create_preview(self, trips, timezone, comparison_only=False, group_by_route=False):
+        if comparison_only and group_by_route:
+            tables = trips._prepare_staff_milestone_tables(timezone)
+            return self.create({
+                "comparison_only": True,
+                "comparison_html": Markup("").join(
+                    Markup('<h4 class="mt-3">%s</h4>') % table["route_name"]
+                    + self._render_table(table) for table in tables
+                ),
+                "report_file": b64encode(trips._render_staff_milestone_workbook(tables)),
+                "filename": MILESTONE_REPORT_FILENAME.format(fields.Datetime.now()),
+            })
         report = trips._prepare_customer_trip_report(timezone)
         filename = MILESTONE_REPORT_FILENAME if comparison_only else CUSTOMER_REPORT_FILENAME
         values = {

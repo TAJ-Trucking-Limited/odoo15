@@ -1,6 +1,6 @@
 {
     "name": "TAJ Operations",
-    "version": "19.0.1.74.3",
+    "version": "19.0.1.75.0",
     "summary": "Transport trip records linked one-to-one to sales order lines",
     "category": "Operations/Transport",
     "author": "TAJ Trucking",
@@ -45,6 +45,7 @@
         "wizard/trip_milestone_wizard_views.xml",
         "wizard/trip_activity_wizard_views.xml",
         "wizard/customer_trip_report_preview_views.xml",
+        "wizard/staff_milestone_report_views.xml",
         "wizard/duplicate_sale_line_wizard_views.xml",
         "wizard/assign_truck_wizard_views.xml",
         "wizard/vehicle_sale_allocation_wizard_views.xml",

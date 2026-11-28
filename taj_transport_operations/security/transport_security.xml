@@ -113,6 +113,11 @@
         <field name="model_id" ref="model_taj_transport_customer_report_preview"/>
         <field name="domain_force">[('create_uid', '=', user.id)]</field>
     </record>
+    <record id="rule_staff_milestone_report_owner" model="ir.rule">
+        <field name="name">Internal milestone report wizard: creator only</field>
+        <field name="model_id" ref="model_taj_transport_staff_milestone_report"/>
+        <field name="domain_force">[('create_uid', '=', user.id)]</field>
+    </record>
     <record id="rule_file_data_entry" model="ir.rule">
         <field name="name">rule file data entry</field>
         <field name="model_id" ref="model_taj_transport_trip_file"/>

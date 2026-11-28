@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_staff_milestone_report_form" model="ir.ui.view">
+        <field name="name">taj.transport.staff.milestone.report.form</field>
+        <field name="model">taj.transport.staff.milestone.report</field>
+        <field name="arch" type="xml">
+            <form string="Internal Milestone Comparison">
+                <group>
+                    <field name="company_id"/>
+                    <field name="state_filter"/>
+                    <field name="date_from"/>
+                    <field name="date_to"/>
+                    <field name="customer_id"/>
+                    <field name="truck_id" domain="[('company_id', 'in', [False, company_id])]"/>
+                    <field name="route_id" domain="[('company_id', '=', company_id)]"/>
+                </group>
+                <p>Preview and download the filtered report or queue it for the configured staff recipients.
+                    The Excel workbook contains one tab per route template. Scheduled reports always include all In Progress trips in this company.</p>
+                <footer>
+                    <button name="action_preview" type="object" string="Preview / Download Excel" class="btn-primary"/>
+                    <button name="action_send_now" type="object" string="Send Now" class="btn-secondary"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+    <record id="action_staff_milestone_report" model="ir.actions.act_window">
+        <field name="name">Milestone Comparison</field>
+        <field name="res_model">taj.transport.staff.milestone.report</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+    <menuitem id="menu_transport_reporting" name="Reporting" parent="menu_transport_operations"
+              sequence="80" groups="taj_transport_operations.group_transport_user"/>
+    <menuitem id="menu_staff_milestone_report" name="Milestone Comparison" parent="menu_transport_reporting"
+              action="action_staff_milestone_report" sequence="10"
+              groups="taj_transport_operations.group_transport_user"/>
+</odoo>

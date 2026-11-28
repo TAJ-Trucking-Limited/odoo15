@@ -12,7 +12,10 @@ from odoo import Command, _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 from odoo.tools import email_normalize
 
-from .transport_settings import CUSTOMER_REPORT_SCHEDULE_PARAM, next_customer_report_at
+from .transport_settings import (
+    CUSTOMER_REPORT_SCHEDULE_PARAM, MILESTONE_REPORT_DEFAULT_TZ,
+    milestone_report_schedule, next_customer_report_at,
+)
 
 _logger = logging.getLogger(__name__)
 CUSTOMER_REPORT_FILENAME = "Trip_Status_{:%Y-%m-%d_%H%M%S}.xlsx"
@@ -276,8 +279,8 @@ class TajTransportTrip(models.Model):
                 self._write_milestone_comparison(workbook, report["comparison"], header)
         return output.getvalue()
 
-    def _write_milestone_comparison(self, workbook, table, header):
-        sheet = workbook.add_worksheet(_("Milestone Comparison"))
+    def _write_milestone_comparison(self, workbook, table, header, sheet_name=None):
+        sheet = workbook.add_worksheet(sheet_name or _("Milestone Comparison"))
         group_header = workbook.add_format({"bold": True, "align": "center"})
         difference_format = workbook.add_format({"num_format": "+0.00;-0.00;0.00"})
         sheet.merge_range(0, 0, 0, 1, table["time_heading"], header)
@@ -357,10 +360,15 @@ class TajTransportTrip(models.Model):
         self.check_access("read")
         if self.state not in ("in_progress", "completed"):
             raise UserError(_("Open an In Progress or Completed trip to preview its milestone report."))
-        return self._open_trip_report_preview(self._customer_report_timezone(), comparison_only=True)
+        schedule = milestone_report_schedule(self.env, self.company_id)
+        return self._open_trip_report_preview(
+            schedule.get("timezone", MILESTONE_REPORT_DEFAULT_TZ), comparison_only=True,
+        )
 
-    def _open_trip_report_preview(self, timezone, comparison_only=False):
-        preview = self.env["taj.transport.customer.report.preview"]._create_preview(self, timezone, comparison_only)
+    def _open_trip_report_preview(self, timezone, comparison_only=False, group_by_route=False):
+        preview = self.env["taj.transport.customer.report.preview"]._create_preview(
+            self, timezone, comparison_only, group_by_route=group_by_route,
+        )
         return {
             "type": "ir.actions.act_window",
             "name": _("Milestone Report Preview") if comparison_only else _("Customer Trip Report Preview"),

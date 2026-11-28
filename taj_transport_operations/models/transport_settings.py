@@ -1,7 +1,7 @@
 """Transport Operations settings and schedules."""
 
 import json
-import re
+import math
 from datetime import datetime, time, timedelta
 
 import pytz
@@ -9,9 +9,33 @@ import pytz
 from odoo import Command, _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tools.safe_eval import safe_eval
+from odoo.tools import email_normalize
 
 CUTOFF_PARAM = "taj_transport_operations.dispatch_cutoff_date"
 CUSTOMER_REPORT_SCHEDULE_PARAM = "taj_transport_operations.customer_report_schedule"
+MILESTONE_REPORT_SCHEDULE_PREFIX = "taj_transport_operations.milestone_report_schedule."
+MILESTONE_REPORT_DEFAULT_TZ = "Africa/Dar_es_Salaam"
+
+
+def milestone_schedule_key(company):
+    return MILESTONE_REPORT_SCHEDULE_PREFIX + str(company.id)
+
+
+def milestone_report_schedule(env, company):
+    return json.loads(env["ir.config_parameter"].sudo().get_param(
+        milestone_schedule_key(company), "{}",
+    ))
+
+
+def normalize_staff_recipients(raw):
+    raw = raw or ""
+    if "\r" in raw or "\n" in raw:
+        raise ValidationError(_("Use comma-separated staff email addresses."))
+    addresses = [email_normalize(item.strip()) for item in raw.split(",") if item.strip()]
+    if not all(addresses):
+        raise ValidationError(_("Enter a valid email address for each staff recipient."))
+    return list(dict.fromkeys(addresses))
+
 DISPATCH_ACTIONS = {
     "taj_transport_operations.action_sale_order_line_without_trip",
     "taj_transport_operations.action_sale_order_line_without_truck",
@@ -101,6 +125,45 @@ def next_customer_report_at(times, timezone, now):
     return False
 
 
+def _schedule_time_commands(times):
+    return [Command.create({"send_time": time.fromisoformat(value).hour
+                            + time.fromisoformat(value).minute / 60.0})
+            for value in times]
+
+
+class TajTransportReportSendTime(models.TransientModel):
+    _name = "taj.transport.report.send.time"
+    _description = "Daily Report Send Time"
+    _order = "send_time, id"
+
+    customer_settings_id = fields.Many2one("taj.transport.settings", ondelete="cascade")
+    milestone_settings_id = fields.Many2one("taj.transport.settings", ondelete="cascade")
+    send_time = fields.Float(string="Send Time", default=8.0, required=True, digits=(16, 8))
+
+    @api.constrains("send_time", "customer_settings_id", "milestone_settings_id")
+    def _check_send_time(self):
+        for line in self:
+            if bool(line.customer_settings_id) == bool(line.milestone_settings_id):
+                raise ValidationError(_("A send time must belong to exactly one report schedule."))
+            line._minute_of_day()
+
+    def _minute_of_day(self):
+        self.ensure_one()
+        value = self.send_time * 60
+        if not math.isfinite(value) or not 0 <= value < 1440 or abs(value - round(value)) > 0.00001:
+            raise ValidationError(_("Enter a valid 24-hour time between 00:00 and 23:59, with minute precision."))
+        minute = round(value)
+        if minute >= 1440:
+            raise ValidationError(_("The latest allowed time is 23:59."))
+        return minute
+
+    def _schedule_times(self):
+        minutes = [line._minute_of_day() for line in self]
+        if len(minutes) != len(set(minutes)):
+            raise ValidationError(_("Each daily send time must be unique."))
+        return ["%02d:%02d" % divmod(value, 60) for value in sorted(minutes)]
+
+
 class TajTransportSettings(models.TransientModel):
     _name = "taj.transport.settings"
     _description = "Transport Operations Settings"
@@ -122,12 +185,24 @@ class TajTransportSettings(models.TransientModel):
         string="Inactivity Hours", default=24, required=True
     )
     inactivity_recipient = fields.Char(string="Alert Recipient Email")
-    customer_report_send_times = fields.Char(
-        string="Daily Send Times",
-        help="Separate 24-hour times (HH:MM) with commas. Leave empty to disable scheduled reports.",
+    customer_report_send_time_ids = fields.One2many(
+        "taj.transport.report.send.time", "customer_settings_id",
+        string="Daily Send Times", help="Add one row for each daily send time. Remove all rows to disable delivery.",
     )
     customer_report_timezone = fields.Selection(
         [(tz, tz) for tz in pytz.common_timezones], string="Report Timezone", default="UTC", required=True,
+    )
+    milestone_report_recipients = fields.Char(
+        string="Staff Recipient Emails",
+        help="Comma-separated internal email addresses. Customer email addresses are never used.",
+    )
+    milestone_report_send_time_ids = fields.One2many(
+        "taj.transport.report.send.time", "milestone_settings_id",
+        string="Daily Milestone Send Times", help="Add one row for each daily send time.",
+    )
+    milestone_report_timezone = fields.Selection(
+        [(tz, tz) for tz in pytz.common_timezones],
+        string="Milestone Report Timezone", default=MILESTONE_REPORT_DEFAULT_TZ, required=True,
     )
     required_shipment_field_ids = fields.Many2many(
         "ir.model.fields",
@@ -145,15 +220,23 @@ class TajTransportSettings(models.TransientModel):
         values = super().default_get(fields_list)
         if "dispatch_cutoff_date" in fields_list:
             values["dispatch_cutoff_date"] = get_dispatch_cutoff_date(self.env)
-        if {"customer_report_send_times", "customer_report_timezone"}.intersection(fields_list):
+        if {"customer_report_send_time_ids", "customer_report_timezone"}.intersection(fields_list):
             schedule = json.loads(self.env["ir.config_parameter"].sudo().get_param(
                 CUSTOMER_REPORT_SCHEDULE_PARAM, "{}",
             ))
-            if "customer_report_send_times" in fields_list:
-                values["customer_report_send_times"] = ", ".join(schedule.get("times", []))
+            if "customer_report_send_time_ids" in fields_list:
+                values["customer_report_send_time_ids"] = _schedule_time_commands(schedule.get("times", []))
             if "customer_report_timezone" in fields_list:
                 values["customer_report_timezone"] = schedule.get("timezone", "UTC")
         company = self.env.company
+        schedule = milestone_report_schedule(self.env, company)
+        for field, value in (
+            ("milestone_report_recipients", ", ".join(schedule.get("recipients", []))),
+            ("milestone_report_send_time_ids", _schedule_time_commands(schedule.get("times", []))),
+            ("milestone_report_timezone", schedule.get("timezone", MILESTONE_REPORT_DEFAULT_TZ)),
+        ):
+            if field in fields_list:
+                values[field] = value
         if "required_shipment_field_ids" in fields_list:
             selected = self.env["ir.model.fields"].search([
                 ("model", "=", "sale.order.line"),
@@ -188,6 +271,7 @@ class TajTransportSettings(models.TransientModel):
                 % len(CONFIGURABLE_SHIPMENT_FIELDS)
             )
         self._save_customer_report_schedule()
+        self._save_milestone_report_schedule()
         self.company_id.sudo().write(
             {
                 "transport_required_shipment_fields": self.required_shipment_field_ids.mapped("name"),
@@ -207,10 +291,7 @@ class TajTransportSettings(models.TransientModel):
         return {"type": "ir.actions.act_window_close"}
 
     def _save_customer_report_schedule(self):
-        raw = (self.customer_report_send_times or "").strip()
-        times = sorted({value.strip() for value in raw.split(",")}) if raw else []
-        if any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value) for value in times):
-            raise ValidationError(_("Enter daily send times as HH:MM, separated by commas."))
+        times = self.customer_report_send_time_ids._schedule_times()
 
         params = self.env["ir.config_parameter"].sudo()
         previous = json.loads(params.get_param(CUSTOMER_REPORT_SCHEDULE_PARAM, "{}"))
@@ -221,6 +302,26 @@ class TajTransportSettings(models.TransientModel):
             "times": times,
             "timezone": timezone,
             "next_send_at": next_customer_report_at(times, timezone, fields.Datetime.now()),
+        }))
+
+
+    def _save_milestone_report_schedule(self):
+        self.ensure_one()
+        recipients = normalize_staff_recipients(self.milestone_report_recipients)
+        times = self.milestone_report_send_time_ids._schedule_times()
+        if times and not recipients:
+            raise ValidationError(_("Set staff recipients before enabling scheduled milestone reports."))
+        timezone = self.milestone_report_timezone or MILESTONE_REPORT_DEFAULT_TZ
+        previous = milestone_report_schedule(self.env, self.company_id)
+        if (times == previous.get("times", []) and timezone == previous.get("timezone", MILESTONE_REPORT_DEFAULT_TZ)
+                and recipients == previous.get("recipients", [])):
+            return
+        next_send = previous.get("next_send_at")
+        if times != previous.get("times", []) or timezone != previous.get("timezone", MILESTONE_REPORT_DEFAULT_TZ):
+            next_send = next_customer_report_at(times, timezone, fields.Datetime.now())
+        self.env["ir.config_parameter"].sudo().set_param(milestone_schedule_key(self.company_id), json.dumps({
+            "recipients": recipients, "times": times, "timezone": timezone,
+            "next_send_at": next_send if times else False,
         }))
 
 

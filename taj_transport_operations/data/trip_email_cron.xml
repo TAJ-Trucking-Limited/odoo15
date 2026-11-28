@@ -9,4 +9,13 @@
         <field name="interval_type">minutes</field>
         <field name="active">True</field>
     </record>
+    <record id="ir_cron_staff_milestone_reports" model="ir.cron">
+        <field name="name">Transport: Internal Milestone Comparison</field>
+        <field name="model_id" ref="model_taj_transport_trip"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_send_staff_milestone_reports()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">minutes</field>
+        <field name="active">True</field>
+    </record>
 </odoo>

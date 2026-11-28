@@ -25,3 +25,4 @@ from . import test_dispatch_resource_edit
 from . import test_shipment_requirements
 from . import test_confirm_warning
 from . import test_sale_line_types
+from . import test_staff_milestone_report

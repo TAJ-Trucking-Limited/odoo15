@@ -12,6 +12,7 @@ from lxml import html
 
 from odoo.addons.http_routing.tests.common import MockRequest
 from odoo.exceptions import AccessError, UserError, ValidationError
+from odoo import Command
 from odoo.tests import tagged
 
 from ..models.transport_trip_email import REPORT_XLSX_MIMETYPE
@@ -249,9 +250,9 @@ class TestTripEmailUpdates(TajTransportPhase3Case):
 
         with freeze_time(datetime(2026, 11, 20, 5, 0)):
             with self.assertRaises(ValidationError):
-                settings.create({"customer_report_send_times": "24:00"}).action_save()
+                settings.create({"customer_report_send_time_ids": [Command.create({"send_time": 24.0})]}).action_save()
             settings.create({
-                "customer_report_send_times": "08:30, 16:00",
+                "customer_report_send_time_ids": [Command.create({"send_time": 8.5}), Command.create({"send_time": 16.0})],
                 "customer_report_timezone": "Africa/Dar_es_Salaam",
             }).action_save()
             cron()
@@ -268,7 +269,7 @@ class TestTripEmailUpdates(TajTransportPhase3Case):
             self.assertEqual(len(second.email_dispatch_ids), 2)
             self.assertEqual(len(other.email_dispatch_ids), 2)
 
-        settings.create({"customer_report_send_times": False}).action_save()
+        settings.create({"customer_report_send_time_ids": [Command.clear()]}).action_save()
         with freeze_time(datetime(2026, 11, 21, 5, 30)):
             cron()
             self.assertEqual(len(first.email_dispatch_ids), 2)
