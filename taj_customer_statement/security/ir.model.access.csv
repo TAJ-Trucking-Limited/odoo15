@@ -1,0 +1,3 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_taj_customer_statement_wizard_readonly,taj.customer.statement.wizard readonly,model_taj_customer_statement_wizard,account.group_account_readonly,1,1,1,1
+access_taj_customer_statement_wizard_user,taj.customer.statement.wizard user,model_taj_customer_statement_wizard,account.group_account_user,1,1,1,1

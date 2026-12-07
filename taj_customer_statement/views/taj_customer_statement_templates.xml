@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="report_customer_statement_pdf">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="o">
+                <t t-set="doc" t-value="statements[o.id]"/>
+                <t t-call="web.basic_layout">
+                    <div class="page" style="font-family: Arial, Helvetica, sans-serif;">
+                        <t t-call="taj_customer_statement.statement_body"/>
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+
+    <template id="statement_body">
+        <h2>TAJ Customer Statement</h2>
+        <p>
+            <strong t-out="doc['customer_name']"/>
+            <br/>
+            <span t-out="doc['company_name']"/>
+            <br/>
+            <span t-out="doc['period_start']"/> – <span t-out="doc['period_end']"/>
+        </p>
+
+        <h3>Summary by Currency</h3>
+        <table class="table table-sm table-bordered">
+            <thead>
+                <tr>
+                    <th>Currency</th>
+                    <th>Opening</th>
+                    <th>Outstanding</th>
+                    <th>Due Today</th>
+                    <th>Overdue</th>
+                    <th>Unapplied Credit</th>
+                    <th>Pending FX Clearing</th>
+                    <th>Closing</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr t-foreach="doc['currency_positions']" t-as="position">
+                    <td t-out="position['currency']"/>
+                    <td class="text-end" t-out="position['display']['opening']"/>
+                    <td class="text-end" t-out="position['display']['outstanding']"/>
+                    <td class="text-end" t-out="position['display']['due_today']"/>
+                    <td class="text-end" t-out="position['display']['gross_overdue']"/>
+                    <td class="text-end" t-out="position['display']['genuine_unapplied_credit']"/>
+                    <td class="text-end" t-out="position['display']['pending_fx_clearing']"/>
+                    <td class="text-end" t-out="position['display']['closing']"/>
+                </tr>
+                <tr t-if="not doc['currency_positions']">
+                    <td colspan="8">No balances for this period.</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3>Statement Transactions</h3>
+        <table class="table table-sm table-bordered">
+            <thead>
+                <tr>
+                    <th>Accounting Date</th>
+                    <th>Document</th>
+                    <th>Posted Amount / Due Date</th>
+                    <th>Settlement and Shipment Details</th>
+                    <th>Running Balance</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr t-foreach="doc['rows']" t-as="txn">
+                    <td class="text-nowrap" t-out="txn['date']"/>
+                    <td>
+                        <strong t-out="txn['reference']"/>
+                        <div t-out="txn['label']"/>
+                        <div t-if="txn['invoice_date']">Invoice date <span t-out="txn['invoice_date']"/></div>
+                    </td>
+                    <td>
+                        <div t-foreach="txn['components']" t-as="component">
+                            <span class="text-nowrap"><span t-out="component['currency']"/> <span t-out="component['amount_text']"/></span>
+                            <div t-if="component['maturity']">Due <span t-out="component['maturity']"/></div>
+                        </div>
+                    </td>
+                    <td>
+                        <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
+                        <div t-foreach="txn['shipments']" t-as="shipment" class="mt-1">
+                            <strong t-if="shipment['trip_details']" t-out="shipment['trip_details']"/>
+                            <div t-if="shipment['bill_of_lading']">Bill of Lading <span t-out="shipment['bill_of_lading']"/></div>
+                            <div t-if="shipment['file_no']">File No. <span t-out="shipment['file_no']"/></div>
+                            <div t-if="shipment['trip_type']">Trip Type <span t-out="shipment['trip_type']"/></div>
+                            <div t-if="shipment['truck']">Truck <span t-out="shipment['truck']"/></div>
+                            <div t-if="shipment['container_number']">Container <span t-out="shipment['container_number']"/></div>
+                            <div t-if="shipment['consignee']">Consignee <span t-out="shipment['consignee']"/></div>
+                        </div>
+                    </td>
+                    <td>
+                        <div t-foreach="txn['running_positions']" t-as="position" class="text-nowrap">
+                            <span t-out="position['currency']"/> <span t-out="position['amount_text']"/>
+                        </div>
+                    </td>
+                </tr>
+                <tr t-if="not doc['rows']">
+                    <td colspan="5">No transactions in this period.</td>
+                </tr>
+            </tbody>
+        </table>
+    </template>
+</odoo>

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="action_taj_customer_statement_wizard" model="ir.actions.act_window">
+        <field name="name">Customer Statement</field>
+        <field name="res_model">taj.customer.statement.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="target">current</field>
+    </record>
+
+    <menuitem id="menu_customer_statement" name="Customer Statement"
+              parent="account.menu_finance_reports" action="action_taj_customer_statement_wizard"
+              groups="account.group_account_readonly" sequence="40"/>
+
+    <record id="rule_customer_statement_wizard_owner" model="ir.rule">
+        <field name="name">Customer Statement wizard owner and active company</field>
+        <field name="model_id" ref="model_taj_customer_statement_wizard"/>
+        <field name="domain_force">[('create_uid', '=', user.id), ('company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="view_taj_customer_statement_wizard_form" model="ir.ui.view">
+        <field name="name">TAJ Customer Statement Wizard Form</field>
+        <field name="model">taj.customer.statement.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Generate Customer Statement">
+                <header>
+                    <button name="action_generate" string="Generate Preview" type="object" class="btn-primary"/>
+                    <button name="action_export_pdf" string="Export PDF" type="object"/>
+                    <button name="action_export_excel" string="Export Excel" type="object"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="company_id"/>
+                        <field name="partner_id"/>
+                        <field name="period_start"/>
+                        <field name="period_end"/>
+                    </group>
+                    <group>
+                        <field name="warnings" readonly="1" invisible="not warnings"/>
+                    </group>
+                    <div class="table-responsive" invisible="not preview_html">
+                        <field name="preview_html" widget="html" readonly="1" nolabel="1"/>
+                    </div>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="paperformat_customer_statement" model="report.paperformat">
+        <field name="name">Customer Statement A4</field>
+        <field name="format">A4</field>
+        <field name="orientation">Portrait</field>
+        <field name="margin_top">14</field>
+        <field name="margin_bottom">12</field>
+        <field name="margin_left">12</field>
+        <field name="margin_right">12</field>
+        <field name="header_spacing">0</field>
+    </record>
+
+    <record id="action_report_taj_customer_statement_pdf" model="ir.actions.report">
+        <field name="name">TAJ Customer Statement PDF</field>
+        <field name="model">taj.customer.statement.wizard</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">taj_customer_statement.report_customer_statement_pdf</field>
+        <field name="report_file">taj_customer_statement.report_customer_statement_pdf</field>
+        <field name="paperformat_id" ref="paperformat_customer_statement"/>
+        <field name="print_report_name">'TAJ_Customer_Statement_%s' % (object.partner_id.name or '')</field>
+    </record>
+
+    <record id="action_report_taj_customer_statement_xlsx" model="ir.actions.report">
+        <field name="name">TAJ Customer Statement Excel</field>
+        <field name="model">taj.customer.statement.wizard</field>
+        <field name="report_type">xlsx</field>
+        <field name="report_name">taj_customer_statement.report_customer_statement_xlsx</field>
+        <field name="report_file">taj_customer_statement.report_customer_statement_xlsx</field>
+        <field name="print_report_name">'TAJ_Customer_Statement_%s' % (object.partner_id.name or '')</field>
+    </record>
+</odoo>

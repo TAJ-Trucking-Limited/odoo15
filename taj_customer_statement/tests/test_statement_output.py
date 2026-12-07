@@ -1,0 +1,375 @@
+# -*- coding: utf-8 -*-
+from datetime import date
+from io import BytesIO
+from types import SimpleNamespace
+import zipfile
+
+from odoo import Command
+from odoo.exceptions import AccessError, UserError
+from odoo.tests import TransactionCase, tagged
+from odoo.tests.common import new_test_user
+
+
+@tagged("post_install", "-at_install")
+class TestCustomerStatementOutput(TransactionCase):
+    """Deliverable 2 output mapping, shipment enrichment, and export gates."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tzs = cls.env.ref("base.TZS")
+        cls.usd = cls.env.ref("base.USD")
+        cls.tzs.active = True
+        cls.usd.active = True
+        cls.company = cls.env["res.company"].create({
+            "name": "TAJ statement output fixture",
+            "currency_id": cls.tzs.id,
+        })
+        cls.env = cls.env(context={**cls.env.context, "allowed_company_ids": [cls.company.id]})
+        cls.receivable, cls.offset = cls.env["account.account"].create([
+            {
+                "name": "Output fixture receivable", "code": "121100", "reconcile": True,
+                "account_type": "asset_receivable", "company_ids": [Command.set(cls.company.ids)],
+            },
+            {
+                "name": "Output fixture offset", "code": "400100",
+                "account_type": "income", "company_ids": [Command.set(cls.company.ids)],
+            },
+        ])
+        cls.journal = cls.env["account.journal"].create({
+            "name": "Output fixture journal", "code": "OUT", "type": "general",
+            "company_id": cls.company.id,
+        })
+        cls.customer = cls.env["res.partner"].create({
+            "name": "Output fixture customer", "is_company": True,
+        })
+        cls.service = cls.env["taj.customer.statement.service"]
+        cls.presentation = cls.env["taj.customer.statement.presentation"]
+
+    def _post(self, day, currency, amounts, partner=None):
+        partner = partner or self.customer
+        line_vals = [
+            Command.create({
+                "name": "Fixture installment", "account_id": self.receivable.id,
+                "partner_id": partner.id, "currency_id": currency.id,
+                "balance": balance, "amount_currency": native, "date_maturity": maturity,
+            })
+            for balance, native, maturity in amounts
+        ]
+        line_vals.append(Command.create({
+            "name": "Fixture offset", "account_id": self.offset.id, "currency_id": currency.id,
+            "balance": -sum(row[0] for row in amounts),
+            "amount_currency": -sum(row[1] for row in amounts),
+        }))
+        move = self.env["account.move"].create({
+            "journal_id": self.journal.id, "date": day, "line_ids": line_vals,
+        })
+        move.action_post()
+        return move.line_ids.filtered(lambda line: line.account_id == self.receivable)
+
+    def _partial(self, debit, credit, book_amount, debit_native, credit_native, fx=None):
+        return self.env["account.partial.reconcile"].create({
+            "debit_move_id": debit.id, "credit_move_id": credit.id, "amount": book_amount,
+            "debit_amount_currency": debit_native, "credit_amount_currency": credit_native,
+            "exchange_move_id": fx.move_id.id if fx else False,
+        })
+
+    def _april_fixture(self):
+        first, second = self._post(date(2025, 9, 2), self.usd, [
+            (1_875_000, 750, date(2025, 10, 2)),
+            (625_000, 250, date(2026, 5, 17)),
+        ])
+        for day, paid, allocated, dollars in (
+            (17, 1_300_000, 1_250_000, 500),
+            (20, 650_000, 625_000, 250),
+        ):
+            receipt_date = date(2026, 4, day)
+            receipt = self._post(receipt_date, self.tzs, [(-paid, -paid, receipt_date)])
+            gain = paid - allocated
+            fx = self._post(date(2026, 4, 30), self.tzs, [(gain, gain, False)])
+            self._partial(first, receipt, allocated, dollars, allocated, fx)
+            self._partial(fx, receipt, gain, gain, gain)
+        return second
+
+    def _generate(self, end=date(2026, 4, 30), customer=None, start="2026-04-01"):
+        return self.service.generate(
+            self.company.id, (customer or self.customer).id, start, end,
+        )
+
+    def _present(self, statement, shipment_by_move=None):
+        return self.presentation._present(
+            statement,
+            company_name=self.company.name,
+            customer_name=self.customer.name,
+            shipment_by_move=shipment_by_move,
+        )
+
+    def _wizard(self, end=date(2026, 4, 30)):
+        return self.env["taj.customer.statement.wizard"].create({
+            "company_id": self.company.id,
+            "partner_id": self.customer.id,
+            "period_start": "2026-04-01",
+            "period_end": end,
+        })
+
+    def test_april_presentation_shows_receipt_and_applied_invoice_currency(self):
+        self._april_fixture()
+        view = self._present(self._generate())
+        self.assertNotIn("book_control", view)
+        self.assertNotIn("warnings", view)
+        usd = next(pos for pos in view["currency_positions"] if pos["currency"] == "USD")
+        self.assertEqual(usd["outstanding"], 250)
+        self.assertEqual(usd["gross_overdue"], 0)
+
+        receipts = [row for row in view["rows"] if row["label"] == "Receipt"]
+        self.assertEqual(len(receipts), 2)
+        first = next(row for row in receipts if any(
+            component["currency"] == "TZS" and component["amount"] == -1_300_000
+            for component in row["components"]
+        ))
+        self.assertEqual(len(first["components"]), 1)
+        settle = next(
+            app for app in first["applications"]
+            if not app["is_fx_clearing"] and app["invoice_amount"] == 500
+        )
+        self.assertEqual(settle["receipt_currency"], "TZS")
+        self.assertEqual(settle["receipt_amount"], 1_250_000)
+        self.assertEqual(settle["invoice_currency"], "USD")
+        self.assertEqual(settle["invoice_amount"], 500)
+        self.assertIn("USD", settle["note"])
+        self.assertIn("500", settle["note"])
+
+        fx_rows = [row for row in view["rows"] if row["label"] == "Exchange Adjustment"]
+        self.assertEqual(len(fx_rows), 2)
+
+    def test_mixed_currency_components_stay_separate(self):
+        self._post(date(2026, 4, 10), self.usd, [(250_000, 100, date(2026, 5, 1))])
+        self._post(date(2026, 4, 10), self.tzs, [(50_000, 50_000, date(2026, 5, 1))])
+        # Force both currencies onto one move by posting a multi-currency entry.
+        move = self.env["account.move"].create({
+            "journal_id": self.journal.id,
+            "date": date(2026, 4, 12),
+            "line_ids": [
+                Command.create({
+                    "name": "USD component", "account_id": self.receivable.id,
+                    "partner_id": self.customer.id, "currency_id": self.usd.id,
+                    "balance": 250_000, "amount_currency": 100,
+                    "date_maturity": date(2026, 5, 1),
+                }),
+                Command.create({
+                    "name": "TZS component", "account_id": self.receivable.id,
+                    "partner_id": self.customer.id, "currency_id": self.tzs.id,
+                    "balance": 50_000, "amount_currency": 50_000,
+                    "date_maturity": date(2026, 5, 1),
+                }),
+                Command.create({
+                    "name": "Offset", "account_id": self.offset.id,
+                    "currency_id": self.tzs.id,
+                    "balance": -300_000, "amount_currency": -300_000,
+                }),
+            ],
+        })
+        move.action_post()
+        view = self._present(self._generate())
+        mixed = next(row for row in view["rows"] if row["move_id"] == move.id)
+        currencies = {component["currency"] for component in mixed["components"]}
+        self.assertEqual(currencies, {"USD", "TZS"})
+        amounts = {
+            component["currency"]: component["amount"]
+            for component in mixed["components"]
+        }
+        self.assertEqual(amounts["USD"], 100)
+        self.assertEqual(amounts["TZS"], 50_000)
+        # Never collapse mixed currencies into one summed native amount.
+        self.assertIsNone(mixed.get("amount"))
+
+    def test_multiple_shipments_associated_with_one_document_row(self):
+        lines = self._post(date(2026, 4, 8), self.usd, [
+            (625_000, 250, date(2026, 5, 17)),
+        ])
+        move_id = lines.move_id.id
+        shipments = [
+            {
+                "trip_details": "Dar to Nairobi",
+                "bill_of_lading": "BOL-A",
+                "file_no": "FILE-A",
+                "trip_type": "Import",
+                "truck": "T123 ABC",
+                "container_number": "CONT-A",
+                "consignee": "Consignee A",
+            },
+            {
+                "trip_details": "Nairobi to Kampala",
+                "bill_of_lading": "BOL-B",
+                "file_no": "FILE-B",
+                "trip_type": "Export",
+                "truck": "T456 DEF",
+                "container_number": "CONT-B",
+                "consignee": "Consignee B",
+            },
+        ]
+        view = self._present(
+            self._generate(),
+            shipment_by_move={move_id: shipments},
+        )
+        row = next(item for item in view["rows"] if item["move_id"] == move_id)
+        self.assertEqual(len(row["shipments"]), 2)
+        self.assertEqual(row["shipments"][0]["container_number"], "CONT-A")
+        self.assertEqual(row["shipments"][1]["bill_of_lading"], "BOL-B")
+        self.assertEqual(row["shipments"][1]["file_no"], "FILE-B")
+
+    def test_missing_shipment_fields_are_blank(self):
+        lines = self._post(date(2026, 4, 9), self.tzs, [(100, 100, False)])
+        move_id = lines.move_id.id
+        view = self._present(
+            self._generate(),
+            shipment_by_move={move_id: [{
+                "trip_details": "",
+                "bill_of_lading": "",
+                "file_no": "ONLY-FILE",
+                "trip_type": "",
+                "truck": "",
+                "container_number": "",
+                "consignee": "",
+            }]},
+        )
+        row = next(item for item in view["rows"] if item["move_id"] == move_id)
+        shipment = row["shipments"][0]
+        self.assertEqual(shipment["file_no"], "ONLY-FILE")
+        for field in (
+            "trip_details", "bill_of_lading", "trip_type",
+            "truck", "container_number", "consignee",
+        ):
+            self.assertEqual(shipment[field], "")
+
+    def test_mapper_keeps_linked_sales_and_original_trucks_separate(self):
+        def record(**fields):
+            return SimpleNamespace(has_access=lambda operation: True, **fields)
+
+        def sale(number, name, plate):
+            vehicle = record(license_plate=plate)
+            trip = record(initial_vehicle_id=vehicle)
+            return record(
+                id=number, company_id=self.company,
+                order_partner_id=SimpleNamespace(commercial_partner_id=self.customer),
+                name=name, bill_of_lading=f"BOL-{name}", consignee=f"Consignee {name}",
+                container_num=f"CONT-{name}", transport_trip_ids=[trip],
+                trip_type_id=record(display_name=f"Type {name}"),
+                transport_file_line_ids=[record(file_id=record(display_name=f"FILE-{name}"))],
+                vehicle_id=record(license_plate="replacement"),
+            )
+
+        line = record(
+            name="Combined invoice line", sale_line_ids=[sale(1, "A", "A-100"), sale(2, "B", "B-200")],
+            container_num="ambiguous invoice value",
+        )
+        shipments = [
+            shipment for _key, shipment in self.presentation._shipments_from_line(
+                line, self.company, self.customer,
+            )
+        ]
+        self.assertEqual([
+            (row["bill_of_lading"], row["file_no"], row["truck"], row["container_number"], row["consignee"])
+            for row in shipments
+        ], [
+            ("BOL-A", "FILE-A", "A-100", "CONT-A", "Consignee A"),
+            ("BOL-B", "FILE-B", "B-200", "CONT-B", "Consignee B"),
+        ])
+
+    def test_preview_renders_opening_without_period_transactions(self):
+        self._post(date(2026, 3, 31), self.tzs, [(100, 100, date(2026, 5, 1))])
+        wizard = self._wizard()
+        wizard.action_generate()
+        self.assertIn("<table", wizard.preview_html)
+        self.assertIn("Opening", wizard.preview_html)
+        self.assertIn("100.0", wizard.preview_html)
+        self.assertIn("No transactions", wizard.preview_html)
+        self.assertEqual(self.env.ref("taj_customer_statement.menu_customer_statement").action._name,
+                         "ir.actions.act_window")
+
+    def test_credit_note_is_distinct_from_receipt(self):
+        credit_lines = self._post(date(2026, 4, 15), self.tzs, [(-200, -200, False)])
+        receipt = self._post(date(2026, 4, 16), self.tzs, [(-300, -300, False)])
+        statement = self._generate()
+        for row in statement["transactions"]:
+            if row["move_id"] == credit_lines.move_id.id:
+                row["kind"] = "out_refund"
+        view = self._present(statement)
+        refund_row = next(row for row in view["rows"] if row["move_id"] == credit_lines.move_id.id)
+        receipt_row = next(row for row in view["rows"] if row["move_id"] == receipt.move_id.id)
+        self.assertEqual(refund_row["label"], "Credit Note")
+        self.assertEqual(receipt_row["label"], "Receipt")
+        self.assertNotEqual(refund_row["label"], receipt_row["label"])
+
+    def test_xlsx_literal_text_numeric_money_excludes_internal_control(self):
+        self._april_fixture()
+        wizard = self._wizard()
+        report = self.env["report.taj_customer_statement.report_customer_statement_xlsx"]
+        workbook_buffer = BytesIO()
+        from xlsxwriter.workbook import Workbook
+        workbook = Workbook(workbook_buffer, {"in_memory": True})
+        report.generate_xlsx_report(workbook, None, wizard)
+        workbook.close()
+        payload = workbook_buffer.getvalue()
+        with zipfile.ZipFile(BytesIO(payload)) as archive:
+            shared = archive.read("xl/sharedStrings.xml").decode("utf-8", "ignore")
+            sheet = archive.read("xl/worksheets/sheet1.xml").decode("utf-8", "ignore")
+        self.assertIn(self.customer.name, shared)
+        self.assertIn("Receipt", shared)
+        self.assertNotIn("book_control", shared)
+        self.assertNotIn("Can issue", shared)
+        self.assertNotIn("warnings", shared.lower())
+        # Internal Partner Ledger TZS closing control stays out of the customer file.
+        self.assertNotIn("Book control", shared)
+        self.assertNotIn("Partner Ledger", shared)
+        # Monetary cells must be numeric in the sheet XML, not shared-string text.
+        self.assertRegex(sheet, r"<v>250(\.0+)?</v>")
+        self.assertRegex(sheet, r"<v>-?1300000(\.0+)?</v>")
+        # Applied settlement text may mention 625000; the TZS position closing must not.
+        self.assertNotRegex(sheet, r"<c[^>]*r=\"K[0-9]+\"[^>]*>\s*<v>625000")
+
+    def test_direct_pdf_and_xlsx_blocked_when_can_issue_false(self):
+        other_customer = self.env["res.partner"].create({"name": "Different output customer"})
+        invoice = self._post(date(2026, 4, 10), self.tzs, [(100, 100, False)])
+        other_credit = self._post(
+            date(2026, 4, 11), self.tzs, [(-100, -100, False)], other_customer,
+        )
+        self._partial(invoice, other_credit, 100, 100, 100)
+        wizard = self._wizard()
+        statement = wizard._generate_statement()
+        self.assertFalse(statement["can_issue"])
+        self._assert_report_access_denied(wizard, UserError)
+
+    def test_report_renderers_reject_another_users_wizard_and_inactive_company(self):
+        other_company = self.env.ref("base.main_company")
+        accountant = new_test_user(
+            self.env, login="taj-output-accountant", groups="account.group_account_readonly",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set((self.company | other_company).ids)],
+        )
+        admin_wizard = self._wizard()
+        self._assert_report_access_denied(admin_wizard.with_user(accountant), AccessError)
+        wizard = self.env["taj.customer.statement.wizard"].with_user(accountant).create({
+            "company_id": self.company.id, "partner_id": self.customer.id,
+            "period_start": "2026-04-01", "period_end": "2026-04-30",
+        })
+        inactive_wizard = wizard.with_context(allowed_company_ids=other_company.ids)
+        with self.assertRaises(AccessError):
+            inactive_wizard.check_access("read")
+        self._assert_report_access_denied(inactive_wizard, AccessError)
+
+        unprivileged = new_test_user(
+            self.env, login="taj-output-no-accounting", groups="base.group_user",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set(self.company.ids)],
+        )
+        self._assert_report_access_denied(wizard.with_user(unprivileged), AccessError)
+
+    def _assert_report_access_denied(self, wizard, error):
+        reports = wizard.env["ir.actions.report"]
+        pdf = "taj_customer_statement.action_report_taj_customer_statement_pdf"
+        xlsx = "taj_customer_statement.action_report_taj_customer_statement_xlsx"
+        with self.assertRaises(error):
+            reports._render_qweb_pdf(pdf, res_ids=wizard.ids)
+        with self.assertRaises(error):
+            reports._render_xlsx(xlsx, wizard.ids, data=None)
