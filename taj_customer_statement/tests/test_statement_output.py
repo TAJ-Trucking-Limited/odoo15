@@ -218,6 +218,9 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(row["shipments"][0]["container_number"], "CONT-A")
         self.assertEqual(row["shipments"][1]["bill_of_lading"], "BOL-B")
         self.assertEqual(row["shipments"][1]["file_no"], "FILE-B")
+        html = self.env["ir.qweb"]._render("taj_customer_statement.statement_body", {"doc": view})
+        for label in ("Trip", "Bill of Lading", "File No.", "Trip Type", "Truck", "Container", "Consignee"):
+            self.assertIn(f"<strong>{label}:</strong>", html)
 
     def test_missing_shipment_fields_are_blank(self):
         lines = self._post(date(2026, 4, 9), self.tzs, [(100, 100, False)])

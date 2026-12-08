@@ -1,6 +1,6 @@
 {
     "name": "TAJ Customer Statement",
-    "version": "19.0.1.0.3",
+    "version": "19.0.1.0.4",
     "category": "Accounting",
     "summary": "Read-only unified customer statement dataset, PDF, and Excel workbook",
     "description": """

@@ -129,13 +129,13 @@
                     <td>
                         <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
                         <div t-foreach="txn['shipments']" t-as="shipment" class="mt-1">
-                            <strong t-if="shipment['trip_details']" t-out="shipment['trip_details']"/>
-                            <div t-if="shipment['bill_of_lading']">Bill of Lading <span t-out="shipment['bill_of_lading']"/></div>
-                            <div t-if="shipment['file_no']">File No. <span t-out="shipment['file_no']"/></div>
-                            <div t-if="shipment['trip_type']">Trip Type <span t-out="shipment['trip_type']"/></div>
-                            <div t-if="shipment['truck']">Truck <span t-out="shipment['truck']"/></div>
-                            <div t-if="shipment['container_number']">Container <span t-out="shipment['container_number']"/></div>
-                            <div t-if="shipment['consignee']">Consignee <span t-out="shipment['consignee']"/></div>
+                            <div t-if="shipment['trip_details']"><strong>Trip:</strong> <span t-out="shipment['trip_details']"/></div>
+                            <div t-if="shipment['bill_of_lading']"><strong>Bill of Lading:</strong> <span t-out="shipment['bill_of_lading']"/></div>
+                            <div t-if="shipment['file_no']"><strong>File No.:</strong> <span t-out="shipment['file_no']"/></div>
+                            <div t-if="shipment['trip_type']"><strong>Trip Type:</strong> <span t-out="shipment['trip_type']"/></div>
+                            <div t-if="shipment['truck']"><strong>Truck:</strong> <span t-out="shipment['truck']"/></div>
+                            <div t-if="shipment['container_number']"><strong>Container:</strong> <span t-out="shipment['container_number']"/></div>
+                            <div t-if="shipment['consignee']"><strong>Consignee:</strong> <span t-out="shipment['consignee']"/></div>
                         </div>
                     </td>
                     <td>
