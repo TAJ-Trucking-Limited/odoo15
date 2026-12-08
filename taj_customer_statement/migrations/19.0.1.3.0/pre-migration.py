@@ -3,7 +3,7 @@ from odoo.tools.sql import column_exists
 
 
 def migrate(cr, version):
-    """Keep what the automatic rules did, now that the archive switch and the minimum-balance switch are gone."""
+    """Keep what existing rules did, now that the archive and minimum-balance switches are gone."""
     if column_exists(cr, "taj_statement_rule", "active"):
         # An archived rule never sent. As a Disabled rule it still never sends.
         cr.execute("UPDATE taj_statement_rule SET mode = 'disabled', status = 'disabled' WHERE active IS NOT TRUE")

@@ -416,7 +416,6 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertFalse(recipients["errors"])
         self.assertEqual(recipients["email_to"], '"Fixture Billing" <billing@customer.example>')
         self.assertEqual(recipients["email_cc"], '"Fixture Finance" <finance@customer.example>')
-        self.assertFalse(recipients["override_note"])
         # The defaults are read again at send time.
         self.billing.email = "new-billing@customer.example"
         self.assertEqual(
@@ -430,11 +429,9 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         recipients = self.customer._taj_statement_scheduled_recipients(self.company, rule)
         self.assertEqual(recipients["email_to"], '"Rule Contact" <rule@customer.example>')
         self.assertEqual(recipients["email_cc"], '"Fixture Finance" <finance@customer.example>')
-        self.assertIn("(To)", recipients["override_note"])
         rule.cc_partner_ids = self.billing
         recipients = self.customer._taj_statement_scheduled_recipients(self.company, rule)
         self.assertEqual(recipients["email_cc"], '"Fixture Billing" <new-billing@customer.example>')
-        self.assertIn("(To, CC)", recipients["override_note"])
         # Overrides must be contacts of the same customer.
         with self.assertRaises(ValidationError):
             rule.to_partner_id = self.other_billing
@@ -533,12 +530,11 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(delivery.state, "skipped")
         self.assertIn("emergency stop", delivery.reason)
 
-    def test_rule_override_use_is_logged_on_the_delivery(self):
+    def test_rule_override_recipient_is_used_for_the_scheduled_mail(self):
         self._april_fixture()
         self._rule(mode="custom", to_partner_id=self.cc_contact.id, frequency="daily")
         deliveries = self._run_cron()
         self.assertEqual(deliveries.mail_id.email_to, '"Fixture Finance" <finance@customer.example>')
-        self.assertIn("Recipients taken from the customer rule override", deliveries.log)
 
     # ------------------------------------------------------------------
     # Access, partner shortcut, menus

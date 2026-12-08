@@ -17,8 +17,8 @@
         <strong t-out="object.reference_summary or ''">CS/2026/000001</strong>
         for <t t-out="object.period_start or ''">2026-11-01</t> to <t t-out="object.period_end or ''">2026-11-30</t>.
     </p>
-    <p t-if="len(object.issue_ids) == 1 and object.issue_id.currency_id">
-        This statement covers <strong t-out="object.issue_id.currency_scope or ''">USD only</strong>.
+    <p t-if="len(object.issue_ids) == 1 and object.issue_ids.currency_id">
+        This statement covers <strong t-out="object.issue_ids.currency_scope or ''">USD only</strong>.
         Amounts in other currencies are not included in its balances.
     </p>
     <p t-if="len(object.issue_ids) &gt; 1">
@@ -26,16 +26,16 @@
         (<strong t-out="object.currency_scope or ''">USD only, TZS only</strong>).
         Balances are never added across currencies.
     </p>
-    <table t-if="object.currency_summary" style="border-collapse: collapse; margin: 8px 0;">
+    <table t-if="object.currency_totals" style="border-collapse: collapse; margin: 8px 0;">
         <tr>
             <th style="text-align: left; padding: 2px 12px 2px 0;">Currency</th>
             <th style="text-align: right; padding: 2px 12px;">Net Balance Due</th>
             <th style="text-align: right; padding: 2px 0 2px 12px;">Overdue</th>
         </tr>
-        <tr t-foreach="object.currency_summary" t-as="line">
+        <tr t-foreach="object.currency_totals" t-as="line" t-if="line['qualified']">
             <td style="padding: 2px 12px 2px 0;" t-out="line['currency']">USD</td>
-            <td style="text-align: right; padding: 2px 12px;" t-out="line['closing']">250.00</td>
-            <td style="text-align: right; padding: 2px 0 2px 12px;" t-out="line['overdue']">0.00</td>
+            <td style="text-align: right; padding: 2px 12px;" t-out="line['display_closing']">250.00</td>
+            <td style="text-align: right; padding: 2px 0 2px 12px;" t-out="line.get('display_overdue', '')">0.00</td>
         </tr>
     </table>
     <p>Please contact us if you have any questions about this statement.</p>

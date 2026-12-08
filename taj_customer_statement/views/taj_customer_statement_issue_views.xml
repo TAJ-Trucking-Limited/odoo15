@@ -26,9 +26,8 @@
                 <field name="period_start"/>
                 <field name="period_end"/>
                 <field name="currency_scope" string="Currency Scope"/>
-                <field name="issued_at"/>
-                <field name="issued_by_id"/>
-                <field name="correction_of_id" optional="show"/>
+                <field name="create_date" string="Issued At"/>
+                <field name="create_uid" string="Issued By"/>
             </list>
         </field>
     </record>
@@ -41,13 +40,8 @@
                 <header>
                     <button name="action_download_pdf" type="object" string="Download PDF" class="btn-primary"/>
                     <button name="action_download_xlsx" type="object" string="Download Excel"/>
-                    <button name="action_send_by_email" type="object" string="Send by Email"
-                            invisible="not is_latest"/>
-                    <button name="action_prepare_correction" type="object" string="Prepare Correction"
-                            invisible="not is_latest"/>
                 </header>
                 <sheet>
-                    <field name="is_latest" invisible="1"/>
                     <h1><field name="name"/></h1>
                     <group>
                         <group>
@@ -58,9 +52,8 @@
                             <field name="currency_scope" string="Currency Scope"/>
                         </group>
                         <group>
-                            <field name="issued_at"/>
-                            <field name="issued_by_id"/>
-                            <field name="correction_of_id" invisible="not correction_of_id"/>
+                            <field name="create_date" string="Issued At"/>
+                            <field name="create_uid" string="Issued By"/>
                         </group>
                     </group>
                     <notebook>

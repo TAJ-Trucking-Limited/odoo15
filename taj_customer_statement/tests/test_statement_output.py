@@ -622,7 +622,7 @@ class TestCustomerStatementOutput(TransactionCase):
                 "period_start": "2026-04-01", "period_end": "2026-04-30",
             })
 
-    def test_issue_archives_exact_files_and_a_correction_preserves_the_original(self):
+    def test_issue_archives_exact_files_and_issuing_again_preserves_the_original(self):
         self._april_fixture()
         original_pdf = b"%PDF-1.4 fixture"
         report_class = type(self.env["ir.actions.report"])
@@ -637,15 +637,13 @@ class TestCustomerStatementOutput(TransactionCase):
         original_xlsx = issue.with_context(bin_size=False).xlsx_file
         self.assertTrue(original_xlsx)
         self._post(date(2026, 4, 30), self.usd, [(25_000, 10, date(2026, 5, 1))])
-        correction_wizard = self.env["taj.customer.statement.wizard"].create({
+        second_wizard = self.env["taj.customer.statement.wizard"].create({
             "company_id": self.company.id, "partner_id": self.customer.id,
             "period_start": "2026-04-01", "period_end": "2026-04-30",
-            "correction_of_id": issue.id,
         })
         with patch.object(report_class, "_render_qweb_pdf", return_value=(b"%PDF-1.4 revised", "pdf")):
-            correction = correction_wizard._issue_statements()
-        self.assertEqual(correction.correction_of_id, issue)
-        self.assertNotEqual(correction.name, issue.name)
+            second = second_wizard._issue_statements()
+        self.assertNotEqual(second.name, issue.name)
         self.assertEqual(issue.with_context(bin_size=False).xlsx_file, original_xlsx)
         accountant = new_test_user(
             self.env, login="taj-output-archive-accountant",
