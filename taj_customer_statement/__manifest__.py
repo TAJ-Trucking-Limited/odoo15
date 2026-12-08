@@ -1,6 +1,6 @@
 {
     "name": "TAJ Customer Statement",
-    "version": "19.0.1.2.2",
+    "version": "19.0.1.2.3",
     "category": "Accounting",
     "summary": "Customer statements per currency or unified, PDF, Excel, email delivery, settings and customer rules",
     "description": """

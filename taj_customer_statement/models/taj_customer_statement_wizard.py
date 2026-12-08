@@ -20,7 +20,11 @@ class TajCustomerStatementWizard(models.TransientModel):
     company_id = fields.Many2one(
         "res.company", string="Company", required=True, default=lambda self: self.env.company,
     )
-    partner_id = fields.Many2one("res.partner", string="Commercial Customer", required=True)
+    # Only commercial partners: contacts such as an invoice address belong to their company's statement.
+    partner_id = fields.Many2one(
+        "res.partner", string="Commercial Customer", required=True,
+        domain="['|', ('is_company', '=', True), ('parent_id', '=', False)]",
+    )
     period_start = fields.Date(string="Period Start Date", required=True)
     period_end = fields.Date(string="Period End Date", required=True)
     currency_id = fields.Many2one(
