@@ -494,13 +494,22 @@ class TestCustomerStatementOutput(TransactionCase):
         # 1x1 transparent PNG standing in for the TAJ logo.
         png = (b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA"
                b"60e6kgAAAABJRU5ErkJggg==")
-        wizard.company_id.logo = png
+        company = wizard.company_id
+        company.logo = png
+        # Staging had a stale stored "uses default logo" flag; the logo must still print,
+        # as it does on Odoo's invoice layout.
+        self.env.flush_all()
+        self.env.cr.execute("UPDATE res_company SET uses_default_logo = TRUE WHERE id = %s", [company.id])
+        company.invalidate_recordset(["uses_default_logo"])
+        self.assertTrue(company.uses_default_logo)
         html, _kind = reports._render_qweb_html(pdf_action.report_name, wizard.ids)
         header = lxml_html.fromstring(html).xpath("//table[hasclass('taj-statement-header')]")
         self.assertTrue(header, "the unified PDF uses the table header that wkhtmltopdf can lay out")
         logo = header[0].xpath(".//img/@src")
         self.assertEqual(len(logo), 1)
         self.assertTrue(logo[0].startswith("data:image/png;base64,"))
+        # The company's report table style (borders) must not reach the header.
+        self.assertIn("o_ignore_layout_styling", header[0].get("class"))
         # Without a company logo the header falls back to the company name.
         wizard.company_id.logo = False
         html, _kind = reports._render_qweb_html(pdf_action.report_name, wizard.ids)

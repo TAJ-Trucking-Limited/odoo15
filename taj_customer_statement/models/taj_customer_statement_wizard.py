@@ -130,9 +130,9 @@ class TajCustomerStatementWizard(models.TransientModel):
             if not scopes:
                 raise UserError(_("That currency is not part of this statement."))
         presenter = self.env["taj.customer.statement.presentation"]
-        # The full-size logo prints sharper than the 180px logo_web thumbnail.
-        company = self.company_id
-        logo = image_data_uri(company.logo) if company.logo and not company.uses_default_logo else ""
+        # Same rule as Odoo's invoice layout: any company logo prints. (uses_default_logo
+        # is a stored flag that can be stale after a database upgrade, so it is not used.)
+        logo = image_data_uri(self.company_id.logo) if self.company_id.logo else ""
         return [
             {
                 **presenter._present(
