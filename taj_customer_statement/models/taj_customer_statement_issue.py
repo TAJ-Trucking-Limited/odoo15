@@ -131,7 +131,7 @@ class TajCustomerStatementIssue(models.Model):
         return {
             "type": "ir.actions.act_url",
             "url": f"/web/content/{self._name}/{self.id}/{file_field}?download=true&filename_field={filename_field}",
-            "target": "download",
+            "target": "self",
         }
 
     def _check_latest_to_send(self):

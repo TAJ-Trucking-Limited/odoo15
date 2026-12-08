@@ -1,0 +1,4 @@
+// The statement has 13 columns; give its dialog most of the screen width.
+.modal:has(.o_taj_statement_wizard) .modal-dialog.modal-xl {
+    max-width: 96vw;
+}

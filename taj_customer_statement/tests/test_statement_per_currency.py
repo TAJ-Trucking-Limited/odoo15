@@ -222,7 +222,7 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
             # The sanitized Html field drops style tags, so the layout rests on classes and
             # inline styles, which it keeps.
             self.assertNotIn("<style", markup)
-            self.assertIn("min-width: 1400px", markup)
+            self.assertIn("min-width: 1200px", markup)
             self.assertIn("table-layout: fixed", markup)
             self.assertIn("overflow-wrap: anywhere", markup)
             root = lxml_html.fromstring(f"<div>{markup}</div>")

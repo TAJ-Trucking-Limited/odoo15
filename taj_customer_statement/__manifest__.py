@@ -1,6 +1,6 @@
 {
     "name": "TAJ Customer Statement",
-    "version": "19.0.1.2.0",
+    "version": "19.0.1.2.1",
     "category": "Accounting",
     "summary": "Customer statements per currency or unified, PDF, Excel, email delivery, settings and customer rules",
     "description": """
@@ -22,6 +22,11 @@
         "data/customer_statement_mail_data.xml",
         "views/taj_customer_statement_delivery_views.xml",
     ],
+    "assets": {
+        "web.assets_backend": [
+            "taj_customer_statement/static/src/scss/customer_statement.scss",
+        ],
+    },
     "installable": True,
     "application": False,
 }

@@ -35,7 +35,7 @@
 
     <template id="statement_preview">
         <!-- Classes and inline styles only: the preview field is sanitized, which drops style tags. -->
-        <div class="o_taj_statement_preview" style="min-width: 1400px; font-size: 11px;">
+        <div class="o_taj_statement_preview" style="min-width: 1200px; font-size: 11px;">
             <h3 t-if="len(docs) &gt; 1">Preview by currency</h3>
             <div t-foreach="docs" t-as="doc" t-attf-style="margin-bottom: 24px;#{' padding-top: 12px; border-top: 2px solid #adb5bd;' if not doc_first else ''}">
                 <t t-call="taj_customer_statement.statement_body"/>
@@ -100,7 +100,7 @@
         <table class="taj-statement-cards" style="width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 6px 0; margin: 6px -6px 10px -6px;">
             <tr>
                 <td t-foreach="cards" t-as="card"
-                    style="border: 1px solid #adb5bd; border-radius: 6px; background: #f1f2f4; padding: 6px 8px; vertical-align: top;">
+                    style="border: 1px solid #adb5bd; border-radius: 6px; background: #f1f2f4; color: #212529; padding: 6px 8px; vertical-align: top;">
                     <div style="font-weight: bold;" t-out="card[0]"/>
                     <div class="text-nowrap" style="font-size: 130%;" t-out="card[1]"/>
                 </td>

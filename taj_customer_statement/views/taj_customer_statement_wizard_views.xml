@@ -22,7 +22,7 @@
         <field name="name">TAJ Customer Statement Wizard Form</field>
         <field name="model">taj.customer.statement.wizard</field>
         <field name="arch" type="xml">
-            <form string="Customer Statement">
+            <form string="Customer Statement" class="o_taj_statement_wizard">
                 <sheet>
                     <group>
                         <field name="company_id"/>

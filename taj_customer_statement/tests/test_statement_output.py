@@ -618,7 +618,7 @@ class TestCustomerStatementOutput(TransactionCase):
             context={"no_reset_password": True}, company_id=self.company.id,
             company_ids=[Command.set(self.company.ids)],
         )
-        self.assertEqual(issue.with_user(accountant).action_download_pdf()["target"], "download")
+        self.assertEqual(issue.with_user(accountant).action_download_pdf()["target"], "self")
         with self.assertRaises(AccessError):
             issue.with_user(accountant).write({"name": "Altered"})
         other_company = self.env.ref("base.main_company")

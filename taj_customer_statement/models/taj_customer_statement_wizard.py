@@ -264,7 +264,8 @@ class TajCustomerStatementWizard(models.TransientModel):
             "type": "ir.actions.act_url",
             "url": f"/web/content/{self._name}/{self.id}/download_file"
                    "?download=true&filename_field=download_filename",
-            "target": "download",
+            # "self" downloads in place; "download" opens a window the browser blocks as a pop-up.
+            "target": "self",
         }
 
     def action_issue(self):
