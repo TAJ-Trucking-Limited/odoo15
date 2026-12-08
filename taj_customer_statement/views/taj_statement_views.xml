@@ -146,10 +146,10 @@
                         </group>
                     </group>
                     <group string="Recipient Overrides" invisible="mode != 'custom'">
-                        <field name="to_partner_id" options="{'no_create': True}"/>
-                        <field name="cc_partner_ids" widget="many2many_tags" options="{'no_create': True}"/>
+                        <field name="to_email" placeholder="ap@customer.com"/>
+                        <field name="cc_emails" placeholder="finance@customer.com, cfo@customer.com"/>
                         <div class="text-muted" colspan="2">
-                            Leave empty to use the customer's Statement Billing Contact and CC contacts,
+                            Leave empty to use the customer's Email (To) and Additional Emails (CC),
                             read again at send time. An override wins only when it is set.
                         </div>
                     </group>

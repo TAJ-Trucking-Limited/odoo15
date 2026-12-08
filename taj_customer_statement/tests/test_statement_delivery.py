@@ -37,15 +37,11 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             "email_from": "statements@taj.example",
             "enabled": False,
         })
-        cls.billing = cls.env["res.partner"].create({
-            "name": "Fixture Billing", "parent_id": cls.customer.id, "type": "invoice",
+        # To is the customer's Email, CC its Additional Emails.
+        cls.customer.write({
             "email": "billing@customer.example",
+            "transport_report_additional_emails": "finance@customer.example",
         })
-        cls.cc_contact = cls.env["res.partner"].create({
-            "name": "Fixture Finance", "parent_id": cls.customer.id, "type": "contact",
-            "email": "finance@customer.example",
-        })
-        cls.customer.taj_statement_cc_ids = cls.cc_contact
         cls.report_class = type(cls.env["ir.actions.report"])
         cls.accountant = new_test_user(
             cls.env, login="taj-delivery-accountant",
@@ -233,8 +229,8 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self._april_fixture()
         wizard = self._currency_wizard(self.usd, user=self.accountant)
         sender, delivery = self._send_manual(wizard)
-        self.assertEqual(sender.email_to, '"Fixture Billing" <billing@customer.example>')
-        self.assertEqual(sender.email_cc, '"Fixture Finance" <finance@customer.example>')
+        self.assertEqual(sender.email_to, '"Output fixture customer" <billing@customer.example>')
+        self.assertEqual(sender.email_cc, "finance@customer.example")
         self.assertIn("statements@taj.example", sender.email_from)
         self.assertEqual(sender.currency_scope, "USD only")
         self.assertFalse(sender.blocking_reason)
@@ -242,7 +238,9 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(delivery.delivery_type, "manual")
         self.assertEqual(delivery.currency_scope, "USD only")
         self.assertEqual(delivery.create_uid, self.accountant)
-        self.assertEqual((sender.to_partner_id, sender.cc_partner_ids), (self.billing, self.cc_contact))
+        self.assertEqual(
+            (sender.to_email, sender.cc_emails), ("billing@customer.example", "finance@customer.example"),
+        )
         mail = delivery.sudo().mail_id
         self.assertEqual(mail.state, "outgoing")
         self.assertEqual(mail.email_to, sender.email_to)
@@ -265,23 +263,19 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(sorted(names), sorted([delivery.issue_ids.pdf_filename, delivery.issue_ids.xlsx_filename]))
         self.assertEqual(delivery.currency_scope, "All Currencies")
 
-    def _contact(self, name, email, parent=None):
-        return self.env["res.partner"].create({
-            "name": name, "parent_id": (parent or self.customer).id, "type": "contact", "email": email,
-        })
-
     def _open_sender(self, wizard=None):
         wizard = wizard or self._currency_wizard()
         return self.env["taj.customer.statement.send"].browse(wizard.action_open_send()["res_id"])
 
     def test_authorized_to_and_cc_override_is_used_and_kept_on_retry(self):
         self._april_fixture()
-        accounts = self._contact("Fixture Accounts", "accounts@customer.example")
-        ops = self._contact("Fixture Ops", "ops@customer.example")
         sender = self._open_sender(self._currency_wizard(user=self.accountant))
-        self.assertEqual((sender.to_partner_id, sender.cc_partner_ids), (self.billing, self.cc_contact))
-        sender.write({"to_partner_id": accounts.id, "cc_partner_ids": [Command.set(ops.ids)]})
-        to_text, cc_text = '"Fixture Accounts" <accounts@customer.example>', '"Fixture Ops" <ops@customer.example>'
+        self.assertEqual(
+            (sender.to_email, sender.cc_emails), ("billing@customer.example", "finance@customer.example"),
+        )
+        sender.write({"to_email": "accounts@customer.example", "cc_emails": "ops@customer.example, cfo@customer.example"})
+        to_text = '"Output fixture customer" <accounts@customer.example>'
+        cc_text = "ops@customer.example, cfo@customer.example"
         self.assertEqual((sender.email_to, sender.email_cc), (to_text, cc_text))
         self.assertFalse(sender.blocking_reason)
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
@@ -291,8 +285,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual((delivery.email_to, delivery.email_cc), (to_text, cc_text))
         # A retry keeps the original recipients, not the customer's settings today; the sender is re-read.
         self._mail_outcome(delivery, "mail_smtp", "Connection refused")
-        self.customer.taj_statement_cc_ids = False
-        self.billing.email = "moved@customer.example"
+        self.customer.write({"email": "moved@customer.example", "transport_report_additional_emails": False})
         self._settings().email_from = "new-statements@taj.example"
         delivery.with_user(self.accountant).action_retry()
         retried = delivery.sudo().mail_id
@@ -300,36 +293,23 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertIn("new-statements@taj.example", retried.email_from)
         self.assertEqual((delivery.email_to, delivery.email_cc), (to_text, cc_text))
 
-    def test_override_with_another_customers_or_emailless_contact_is_refused(self):
+    def test_invalid_override_addresses_are_refused(self):
         self._april_fixture()
-        stranger = self._contact(
-            "Fixture Stranger", "stranger@other.example",
-            parent=self.env["res.partner"].create({"name": "Other fixture customer", "is_company": True}),
-        )
-        no_email = self._contact("Fixture No Email", False)
-        archived = self._contact("Fixture Archived", "archived@customer.example")
-        archived.active = False
         issues = self.env["taj.customer.statement.issue"]
         deliveries = self.env["taj.customer.statement.delivery"]
         sender = self._open_sender()
-        not_a_contact = "not an active contact of this customer"
-        no_valid_email = "needs exactly one valid email"
-        # An archived contact drops out of a CC list on its own, so it can only be refused as To.
-        for contact, field, message in (
-            (stranger, "to_partner_id", not_a_contact), (stranger, "cc_partner_ids", not_a_contact),
-            (archived, "to_partner_id", not_a_contact),
-            (no_email, "to_partner_id", no_valid_email), (no_email, "cc_partner_ids", no_valid_email),
+        for values, message in (
+            ({"to_email": "not-an-email"}, "To must be exactly one valid email"),
+            ({"to_email": "a@customer.example, b@customer.example"}, "To must be exactly one valid email"),
+            ({"cc_emails": "finance@customer.example, broken"}, "broken is not a valid CC"),
+            ({"to_email": False}, "has no email address"),
         ):
-            sender.write({"to_partner_id": self.billing.id, "cc_partner_ids": [Command.set(self.cc_contact.ids)]})
+            sender.write({"to_email": "billing@customer.example", "cc_emails": "finance@customer.example"})
             self.assertFalse(sender.blocking_reason)
-            sender.write({field: contact.id if field == "to_partner_id" else [Command.link(contact.id)]})
-            self.assertIn(contact.display_name, sender.blocking_reason)
+            sender.write(values)
+            self.assertIn(message, sender.blocking_reason)
             with self.assertRaisesRegex(UserError, message):
                 sender.action_send()
-        sender.write({"to_partner_id": False, "cc_partner_ids": [Command.clear()]})
-        self.assertIn("Choose a To contact", sender.blocking_reason)
-        with self.assertRaisesRegex(UserError, "Choose a To contact"):
-            sender.action_send()
         self.assertFalse(issues.search_count([("partner_id", "=", self.customer.id)]))
         self.assertFalse(deliveries.search_count([("partner_id", "=", self.customer.id)]))
 
@@ -350,33 +330,24 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             ("create_uid", "=", self.outsider.id),
         ]))
 
-    def test_missing_or_ambiguous_recipients_block_manual_send(self):
+    def test_missing_recipients_or_sender_block_manual_send(self):
         self._april_fixture()
         issues = self.env["taj.customer.statement.issue"]
         wizard = self._currency_wizard()
-        self.billing.type = "contact"
+        self.customer.email = False
         sender = self._open_sender(wizard)
-        self.assertIn("no billing contact", sender.blocking_reason)
-        with self.assertRaisesRegex(UserError, "no billing contact"):
+        self.assertIn("has no email address", sender.blocking_reason)
+        with self.assertRaisesRegex(UserError, "has no email address"):
             sender.action_send()
-        self.billing.type = "invoice"
-        self.env["res.partner"].create({
-            "name": "Second Billing", "parent_id": self.customer.id, "type": "invoice",
-            "email": "second@customer.example",
-        })
-        sender = self._open_sender(wizard)
-        self.assertIn("several Invoice Address contacts", sender.blocking_reason)
-        with self.assertRaises(UserError):
-            sender.action_send()
-        self.customer.taj_statement_billing_id = self.billing
+        self.customer.email = "billing@customer.example"
         self._settings().email_from = False
         sender = self._open_sender(wizard)
         self.assertIn("no Customer Statement sender", sender.blocking_reason)
         with self.assertRaises(UserError):
             sender.action_send()
         self._settings().email_from = "statements@taj.example"
-        self.billing.email = "billing@customer.example, other@customer.example"
-        # To and CC are prefilled when the popup opens, so open it again after the settings change.
+        self.customer.email = "billing@customer.example, other@customer.example"
+        # To and CC are prefilled when the popup opens, so open it again after the change.
         sender = self._open_sender(wizard)
         self.assertIn("exactly one valid email", sender.blocking_reason)
         self.assertFalse(issues.search_count([("partner_id", "=", self.customer.id)]))
@@ -485,7 +456,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(positions["TZS"]["closing"], 0)
         self.assertIn("Qualifying statements: All Currencies.", delivery.log)
         mail = delivery.mail_id
-        self.assertEqual(mail.email_to, '"Fixture Billing" <billing@customer.example>')
+        self.assertEqual(mail.email_to, '"Output fixture customer" <billing@customer.example>')
         self.assertEqual(mail.attachment_ids.mapped("name"), [issue.pdf_filename])
         self.assertIn("TZS", mail.body_html)
         self.assertIn("USD", mail.body_html)
@@ -507,13 +478,13 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertFalse(delivery.issue_ids)
         self.assertFalse(delivery.mail_id)
 
-    def test_scheduled_missing_billing_contact_fails_with_reason(self):
+    def test_scheduled_missing_customer_email_fails_with_reason(self):
         self._april_fixture()
-        self.billing.type = "contact"
+        self.customer.email = False
         self._enable_automation()
         delivery = self._run_cron()
         self.assertEqual(delivery.state, "failed")
-        self.assertIn("no billing contact", delivery.reason)
+        self.assertIn("has no email address", delivery.reason)
         self.assertFalse(delivery.issue_ids)
 
     def test_duplicate_scheduled_runs_send_once(self):
@@ -641,39 +612,3 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(len(latest), 1)
         value = latest.tracking_value_ids
         self.assertEqual((value.old_value_char, value.new_value_char), ("statements@taj.example", "billing@taj.example"))
-
-    def test_partner_setting_changes_are_tracked_in_the_chatter(self):
-        editor = new_test_user(
-            self.env, login="taj-statement-partner-editor",
-            groups="base.group_partner_manager,taj_customer_statement.group_customer_statement",
-            context={"no_reset_password": True}, company_id=self.company.id,
-            company_ids=[Command.set(self.company.ids)],
-        )
-        customer = self.customer.with_user(editor).with_company(self.company)
-        other_contact = self.env["res.partner"].create({
-            "name": "Second Finance", "parent_id": self.customer.id, "type": "contact",
-            "email": "second@customer.example",
-        })
-        # Settle the creation of the fixtures; their own setup is never tracked.
-        self.env.cr.precommit.run()
-        for values in (
-            {"taj_statement_billing_id": self.billing.id},
-            {"taj_statement_cc_ids": [Command.link(other_contact.id)]},
-        ):
-            customer.write(values)
-            # Tracking messages are posted when the transaction commits.
-            self.env.cr.precommit.run()
-        tracked = self.env["mail.tracking.value"].sudo().search([
-            ("mail_message_id.model", "=", "res.partner"),
-            ("mail_message_id.res_id", "=", self.customer.id),
-            ("field_id.name", "in", ["taj_statement_billing_id", "taj_statement_cc_ids"]),
-        ])
-        self.assertEqual(
-            sorted(tracked.field_id.mapped("name")),
-            ["taj_statement_billing_id", "taj_statement_cc_ids"],
-        )
-        by_field = {value.field_id.name: value for value in tracked}
-        self.assertEqual(by_field["taj_statement_billing_id"].new_value_integer, self.billing.id)
-        for value in tracked:
-            message = value.mail_message_id
-            self.assertEqual(message.author_id, editor.partner_id)

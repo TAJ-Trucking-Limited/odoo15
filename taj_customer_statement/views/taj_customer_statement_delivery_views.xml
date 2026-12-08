@@ -155,17 +155,13 @@
                     <group string="Email">
                         <field name="company_id" invisible="1"/>
                         <field name="email_from"/>
-                        <field name="to_partner_id" options="{'no_create': True, 'no_open': True}"
-                               domain="[('commercial_partner_id', '=', partner_id), ('active', '=', True), ('email', '!=', False), ('company_id', 'in', [False, company_id])]"/>
-                        <field name="cc_partner_ids" widget="many2many_tags" options="{'no_create': True, 'no_open': True}"
-                               domain="[('commercial_partner_id', '=', partner_id), ('active', '=', True), ('email', '!=', False), ('company_id', 'in', [False, company_id])]"/>
-                        <field name="email_to"/>
-                        <field name="email_cc" invisible="not email_cc"/>
+                        <field name="to_email"/>
+                        <field name="cc_emails" placeholder="Comma-separated"/>
                         <field name="attach_xlsx"/>
                     </group>
                 </group>
                 <p class="text-muted">
-                    To and CC start as the customer's configured contacts. Changing them applies to this email
+                    To and CC start as the customer's Email and Additional Emails. Changing them applies to this email
                     only and is kept if the delivery is retried.
                 </p>
                 <p class="text-muted">
@@ -191,17 +187,6 @@
                         icon="fa-envelope-o" string="Statement Rule" invisible="not id"
                         groups="taj_customer_statement.group_customer_statement"
                         help="Open this customer's automatic Customer Statement rule for the current company"/>
-            </xpath>
-            <xpath expr="//group[@id='invoice_send_settings']" position="after">
-                <group string="Customer Statements" name="taj_customer_statement"
-                       groups="taj_customer_statement.group_customer_statement">
-                    <field name="taj_statement_billing_id"
-                           domain="[('commercial_partner_id', '=', commercial_partner_id), ('email', '!=', False)]"
-                           options="{'no_create': True}" placeholder="Invoice Address contact"/>
-                    <field name="taj_statement_cc_ids" widget="many2many_tags"
-                           domain="[('commercial_partner_id', '=', commercial_partner_id), ('email', '!=', False)]"
-                           options="{'no_create': True}"/>
-                </group>
             </xpath>
         </field>
     </record>

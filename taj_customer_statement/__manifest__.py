@@ -1,6 +1,6 @@
 {
     "name": "TAJ Customer Statement",
-    "version": "19.0.1.3.1",
+    "version": "19.0.1.4.0",
     "category": "Accounting",
     "summary": "Customer statements per currency or unified, PDF, Excel, email delivery, settings and customer rules",
     "description": """
@@ -10,7 +10,7 @@
     """,
     "author": "TAJ",
     "license": "LGPL-3",
-    "depends": ["account", "mail", "report_xlsx"],
+    "depends": ["account", "mail", "report_xlsx", "taj_transport_operations"],
     "data": [
         "security/customer_statement_security.xml",
         "security/ir.model.access.csv",

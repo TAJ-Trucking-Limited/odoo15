@@ -7,8 +7,8 @@ class TajCustomerStatementSend(models.TransientModel):
     """Confirm a manual Customer Statement email before it is queued.
 
     The popup starts from a statement wizard. To and CC start as the customer's
-    configured contacts. An authorized operator can pick other active contacts of
-    the same customer that have an email; the choice is validated again on send.
+    Email and Additional Emails. An authorized operator can change them for this
+    email; they are validated again on send.
     Sending issues a new statement for the wizard's scope, then queues the email.
     """
 
@@ -25,16 +25,13 @@ class TajCustomerStatementSend(models.TransientModel):
     period_start = fields.Date(related="statement_wizard_id.period_start")
     period_end = fields.Date(related="statement_wizard_id.period_end")
     currency_scope = fields.Char(compute="_compute_currency_scope")
-    default_errors = fields.Text(compute="_compute_default_contacts", store=True)
-    to_partner_id = fields.Many2one(
-        "res.partner", string="To", compute="_compute_default_contacts", store=True, readonly=False,
-        help="Starts as the customer's configured billing contact. Pick another active contact "
-             "of this customer with an email to override it for this email only.",
+    to_email = fields.Char(
+        string="To", compute="_compute_default_emails", store=True, readonly=False,
+        help="Starts as the customer's Email. Change it for this email only.",
     )
-    cc_partner_ids = fields.Many2many(
-        "res.partner", "taj_statement_send_cc_rel", "send_id", "partner_id", string="CC",
-        compute="_compute_default_contacts", store=True, readonly=False,
-        help="Starts as the customer's configured CC contacts.",
+    cc_emails = fields.Char(
+        string="CC", compute="_compute_default_emails", store=True, readonly=False,
+        help="Comma-separated. Starts as the customer's Additional Emails.",
     )
     email_from = fields.Char(string="From", compute="_compute_recipients")
     email_to = fields.Char(string="To address", compute="_compute_recipients")
@@ -56,18 +53,14 @@ class TajCustomerStatementSend(models.TransientModel):
                 sender.currency_scope = presenter.currency_scope_values(wizard.currency_id or None)["currency_scope"]
 
     @api.depends("statement_wizard_id")
-    def _compute_default_contacts(self):
-        """Prefill To and CC from the customer's configured contacts."""
+    def _compute_default_emails(self):
+        """Prefill To and CC from the customer's Email and Additional Emails."""
         for sender in self:
-            if not sender.partner_id:
-                sender.to_partner_id = sender.cc_partner_ids = sender.default_errors = False
-                continue
-            billing, cc_contacts, errors = sender.partner_id._taj_statement_default_contacts()
-            sender.to_partner_id = billing
-            sender.cc_partner_ids = cc_contacts
-            sender.default_errors = "\n".join(errors) or False
+            sender.to_email, sender.cc_emails = (
+                sender.partner_id._taj_statement_default_emails() if sender.partner_id else (False, False)
+            )
 
-    @api.depends("statement_wizard_id", "to_partner_id", "cc_partner_ids")
+    @api.depends("statement_wizard_id", "to_email", "cc_emails")
     def _compute_recipients(self):
         empty = {"email_from": "", "email_to": "", "email_cc": "", "errors": []}
         for sender in self:
@@ -78,15 +71,9 @@ class TajCustomerStatementSend(models.TransientModel):
             sender.blocking_reason = "\n".join(recipients["errors"]) or False
 
     def _resolve_recipients(self):
-        """Validate the chosen contacts with the same checks as the configured ones."""
+        """Validate the chosen addresses with the same checks as the customer's own."""
         self.ensure_one()
-        prior_errors = []
-        if not self.to_partner_id:
-            # Without a To contact, say why the configured one could not be resolved.
-            prior_errors = (self.default_errors or "").splitlines() or [_("Choose a To contact.")]
-        return self.partner_id._taj_statement_format_recipients(
-            self.company_id, self.to_partner_id, self.cc_partner_ids, prior_errors,
-        )
+        return self.partner_id._taj_statement_format_recipients(self.company_id, self.to_email, self.cc_emails)
 
     def _action_open(self):
         self.ensure_one()

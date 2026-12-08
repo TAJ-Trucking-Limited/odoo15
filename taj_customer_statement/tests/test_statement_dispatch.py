@@ -40,13 +40,11 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
         super().setUpClass()
         cls.rules = cls.env["taj.statement.rule"]
         cls.deliveries = cls.env["taj.customer.statement.delivery"]
-        cls.other = cls.env["res.partner"].create({"name": "Other dispatch customer", "is_company": True})
-        cls.other_billing = cls.env["res.partner"].create({
-            "name": "Other Billing", "parent_id": cls.other.id, "type": "invoice", "email": "billing@other.example",
+        cls.other = cls.env["res.partner"].create({
+            "name": "Other dispatch customer", "is_company": True, "email": "billing@other.example",
         })
-        cls.third = cls.env["res.partner"].create({"name": "Third dispatch customer", "is_company": True})
-        cls.third_billing = cls.env["res.partner"].create({
-            "name": "Third Billing", "parent_id": cls.third.id, "type": "invoice", "email": "billing@third.example",
+        cls.third = cls.env["res.partner"].create({
+            "name": "Third dispatch customer", "is_company": True, "email": "billing@third.example",
         })
 
     # ------------------------------------------------------------------
@@ -308,9 +306,8 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
     def test_report_format_pdf_excel_or_both(self):
         self._april_fixture()
         for fmt, suffixes in (("pdf", {".pdf"}), ("xlsx", {".xlsx"}), ("both", {".pdf", ".xlsx"})):
-            partner = self.env["res.partner"].create({"name": f"Format {fmt}", "is_company": True})
-            self.env["res.partner"].create({
-                "name": f"Billing {fmt}", "parent_id": partner.id, "type": "invoice", "email": f"{fmt}@format.example",
+            partner = self.env["res.partner"].create({
+                "name": f"Format {fmt}", "is_company": True, "email": f"{fmt}@format.example",
             })
             self._post(date(2026, 3, 20), self.usd, [(250_000, 100, date(2026, 4, 20))], partner=partner)
             self._rule(partner, report_format=fmt)
@@ -326,20 +323,20 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
         for partner in (self.customer, self.other, self.third):
             self._post(date(2026, 3, 20), self.usd, [(250_000, 100, date(2026, 4, 20))], partner=partner)
             self._rule(partner)
-        self.other_billing.type = "contact"
-        self.third_billing.email = "not an email"
+        self.other.email = False
+        self.third.email = "not an email"
         runs = self._dispatch()
         states = {run.partner_id.name: run.state for run in runs}
         self.assertEqual(states, {
             self.customer.name: "queued", self.other.name: "failed", self.third.name: "failed",
         })
         other = runs.filtered(lambda run: run.partner_id == self.other)
-        self.assertIn("no billing contact", other.reason)
+        self.assertIn("has no email address", other.reason)
         self.assertIn("Failed: ", other.log)
         self.assertIn("valid email", runs.filtered(lambda run: run.partner_id == self.third).reason)
         self.assertFalse(other.mail_id)
-        # Fixing the contact and pressing Retry runs the same record again.
-        self.other_billing.type = "invoice"
+        # Fixing the email and pressing Retry runs the same record again.
+        self.other.email = "billing@other.example"
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(delivery_tests.PDF, "pdf")):
             other.with_user(self.accountant).action_retry()
         self.assertEqual(other.state, "queued")

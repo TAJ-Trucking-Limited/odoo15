@@ -1,23 +1,10 @@
 # -*- coding: utf-8 -*-
-from odoo import _, api, fields, models
+from odoo import _, api, models
 from odoo.tools.mail import email_normalize, formataddr
-
-STATEMENT_GROUP = "taj_customer_statement.group_customer_statement"
 
 
 class ResPartner(models.Model):
     _inherit = "res.partner"
-
-    taj_statement_billing_id = fields.Many2one(
-        "res.partner", string="Statement Billing Contact", groups=STATEMENT_GROUP, tracking=True,
-        help="Recipient (To) for Customer Statements. When empty, the customer's single "
-             "Invoice Address contact is used. Several Invoice Address contacts block sending.",
-    )
-    taj_statement_cc_ids = fields.Many2many(
-        "res.partner", "taj_statement_partner_cc_rel", "partner_id", "cc_partner_id",
-        string="Statement CC Contacts", groups=STATEMENT_GROUP, tracking=True,
-        help="Verified contacts of this customer copied on every Customer Statement email.",
-    )
 
     def _taj_statement_mode_for(self, company):
         """Return ``per_currency`` or ``unified`` for this customer in a company.
@@ -84,81 +71,51 @@ class ResPartner(models.Model):
         ], [], ["date:min"])
         return found[0][0] if found else False
 
-    def _taj_statement_default_contacts(self):
-        """Return the configured ``(billing contact, CC contacts, errors)`` of this customer.
-
-        Nothing is guessed: a missing or ambiguous billing contact is returned as an
-        error and an empty recordset. Contacts are validated when they are used.
-        """
+    def _taj_statement_default_emails(self):
+        """Return the customer's ``(To, CC)``: its Email and its Additional Emails."""
         self.ensure_one()
         customer = self.commercial_partner_id
-        errors = []
-        billing = customer.taj_statement_billing_id
-        if not billing:
-            billing = self.search([
-                ("commercial_partner_id", "=", customer.id), ("type", "=", "invoice"),
-            ])
-            if not billing:
-                errors.append(_(
-                    "%s has no billing contact. Set a Statement Billing Contact or one "
-                    "Invoice Address contact.", customer.display_name,
-                ))
-            elif len(billing) > 1:
-                errors.append(_(
-                    "%(customer)s has several Invoice Address contacts (%(names)s). "
-                    "Set the Statement Billing Contact.",
-                    customer=customer.display_name, names=", ".join(billing.mapped("display_name")),
-                ))
-                billing = billing.browse()
-        return billing, customer.taj_statement_cc_ids, errors
+        return customer.email or "", customer.transport_report_additional_emails or ""
 
-    def _taj_statement_format_recipients(self, company, billing, cc_contacts, prior_errors=()):
-        """Validate the chosen To and CC contacts and return the email strings.
+    def _taj_statement_format_recipients(self, company, to_value, cc_value):
+        """Validate To (one address) and CC (comma-separated) and return the email strings.
 
-        The configured contacts and an operator's override go through the same checks.
-        Any error blocks sending.
+        The customer's own addresses and an operator's override go through the same
+        checks. Any error blocks sending.
         """
         self.ensure_one()
         customer = self.commercial_partner_id
         sender, errors = self._taj_statement_sender(company)
-        errors.extend(prior_errors)
-        to_email = self._taj_statement_contact_email(billing, customer, company, errors) if billing else ""
+        to_email = email_normalize(to_value or "", strict=True)
+        if not (to_value or "").strip():
+            errors.append(_("%s has no email address.", customer.display_name))
+        elif not to_email:
+            errors.append(_("To must be exactly one valid email address."))
         cc_emails = []
-        for contact in cc_contacts:
-            email = self._taj_statement_contact_email(contact, customer, company, errors)
-            if email and email != to_email and email not in [cc for _name, cc in cc_emails]:
-                cc_emails.append((contact.name, email))
+        for item in (cc_value or "").split(","):
+            if not item.strip():
+                continue
+            email = email_normalize(item, strict=True)
+            if not email:
+                errors.append(_("%s is not a valid CC email address.", item.strip()))
+            elif email != to_email and email not in cc_emails:
+                cc_emails.append(email)
         return {
             "email_from": sender,
-            "email_to": formataddr((billing.name, to_email)) if to_email else "",
-            "email_cc": ", ".join(formataddr(pair) for pair in cc_emails),
+            "email_to": formataddr((customer.name, to_email)) if to_email else "",
+            "email_cc": ", ".join(cc_emails),
             "errors": errors,
         }
 
     def _taj_statement_scheduled_recipients(self, company, rule=None):
         """Recipients of an automatic statement: the rule's overrides win only when they are set.
 
-        The configured billing and CC contacts are read again now, so a change since
-        the last run is picked up.
+        The customer's addresses are read again now, so a change since the last run is picked up.
         """
         self.ensure_one()
-        billing, cc_contacts, errors = self._taj_statement_default_contacts()
-        if rule and rule.to_partner_id:
-            billing, errors = rule.to_partner_id, []
-        if rule and rule.cc_partner_ids:
-            cc_contacts = rule.cc_partner_ids
-        return self._taj_statement_format_recipients(company, billing, cc_contacts, errors)
-
-    @api.model
-    def _taj_statement_contact_email(self, contact, customer, company, errors):
-        if (
-            not contact.active
-            or contact.commercial_partner_id != customer
-            or (contact.company_id and contact.company_id != company)
-        ):
-            errors.append(_("%s is not an active contact of this customer.", contact.display_name))
-            return False
-        email = email_normalize(contact.email or "", strict=True)
-        if not email:
-            errors.append(_("%s needs exactly one valid email address.", contact.display_name))
-        return email
+        to_value, cc_value = self._taj_statement_default_emails()
+        if rule and rule.to_email:
+            to_value = rule.to_email
+        if rule and rule.cc_emails:
+            cc_value = rule.cc_emails
+        return self._taj_statement_format_recipients(company, to_value, cc_value)

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from odoo import _, api, fields, models
 from odoo.exceptions import ValidationError
+from odoo.tools.mail import email_normalize
 
 from .statement_schedule import SCHEDULE_FIELDS, next_slot
 
@@ -39,16 +40,13 @@ class TajStatementRule(models.Model):
         tracking=True,
         help="Pause a custom rule without deleting it. A paused rule never falls back to the system default.",
     )
-    to_partner_id = fields.Many2one(
-        "res.partner", string="To Override", tracking=True, check_company=True,
-        domain="[('commercial_partner_id', '=', partner_id), ('email', '!=', False)]",
-        help="Optional. Replaces the customer's billing contact for this rule's emails.",
+    to_email = fields.Char(
+        string="To Override", tracking=True,
+        help="Optional. Replaces the customer's Email for this rule's statements.",
     )
-    cc_partner_ids = fields.Many2many(
-        "res.partner", "taj_statement_rule_cc_rel", "rule_id", "partner_id",
-        string="CC Override", tracking=True, check_company=True,
-        domain="[('commercial_partner_id', '=', partner_id), ('email', '!=', False)]",
-        help="Optional. Replaces the customer's statement CC contacts for this rule's emails.",
+    cc_emails = fields.Char(
+        string="CC Override", tracking=True,
+        help="Optional, comma-separated. Replaces the customer's Additional Emails for this rule's statements.",
     )
     last_run_at = fields.Datetime(string="Last Run", readonly=True)
     next_run_at = fields.Datetime(string="Next Run", compute="_compute_next_run_at", store=True, readonly=True)
@@ -81,28 +79,25 @@ class TajStatementRule(models.Model):
             running = rule.mode == "custom" and not rule.paused
             rule.next_run_at = next_slot(rule._schedule_config(), now) if running else False
 
-    @api.depends("to_partner_id", "cc_partner_ids", "partner_id")
+    @api.depends("to_email", "cc_emails", "partner_id.email", "partner_id.transport_report_additional_emails")
     def _compute_recipients_summary(self):
         for rule in self:
-            if rule.to_partner_id or rule.cc_partner_ids:
-                parts = []
-                if rule.to_partner_id:
-                    parts.append(_("To %s", rule.to_partner_id.display_name))
-                if rule.cc_partner_ids:
-                    parts.append(_("CC %s", ", ".join(rule.cc_partner_ids.mapped("display_name"))))
-                rule.recipients_summary = "; ".join(parts)
-            else:
-                billing = rule.partner_id.sudo().taj_statement_billing_id
-                rule.recipients_summary = _("Default: %s", billing.display_name) if billing else _("Customer defaults")
+            to_value, cc_value = rule.partner_id.sudo()._taj_statement_default_emails() if rule.partner_id else ("", "")
+            parts = [_("To %s", rule.to_email or to_value or "-")]
+            if rule.cc_emails or cc_value:
+                parts.append(_("CC %s", rule.cc_emails or cc_value))
+            rule.recipients_summary = "; ".join(parts)
 
-    @api.constrains("partner_id", "to_partner_id", "cc_partner_ids")
+    @api.constrains("partner_id", "to_email", "cc_emails")
     def _check_partners(self):
         for rule in self:
             if rule.partner_id != rule.partner_id.commercial_partner_id:
                 raise ValidationError(_("A Customer Statement rule belongs to a commercial customer."))
-            for contact in rule.to_partner_id | rule.cc_partner_ids:
-                if contact.commercial_partner_id != rule.partner_id:
-                    raise ValidationError(_("%s is not a contact of this customer.", contact.display_name))
+            if rule.to_email and not email_normalize(rule.to_email, strict=True):
+                raise ValidationError(_("To Override must be exactly one valid email address."))
+            for item in (rule.cc_emails or "").split(","):
+                if item.strip() and not email_normalize(item, strict=True):
+                    raise ValidationError(_("%s is not a valid CC email address.", item.strip()))
 
     # ------------------------------------------------------------------
     # Lifecycle

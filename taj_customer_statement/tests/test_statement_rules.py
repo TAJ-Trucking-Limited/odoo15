@@ -147,9 +147,12 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
     def setUpClass(cls):
         super().setUpClass()
         cls.rules = cls.env["taj.statement.rule"]
-        cls.other = cls.env["res.partner"].create({"name": "Other rule customer", "is_company": True})
-        cls.other_billing = cls.env["res.partner"].create({
-            "name": "Other Billing", "parent_id": cls.other.id, "type": "invoice", "email": "billing@other.example",
+        cls.other = cls.env["res.partner"].create({
+            "name": "Other rule customer", "is_company": True, "email": "billing@other.example",
+        })
+        # A contact under the customer, to check that rules always belong to the company.
+        cls.billing = cls.env["res.partner"].create({
+            "name": "Fixture Billing", "parent_id": cls.customer.id, "type": "invoice",
         })
 
     # ------------------------------------------------------------------
@@ -265,7 +268,7 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
             "skip_zero_balance": False, "skip_no_activity": True,
             "min_balance_amount": 50.0, "report_format": "xlsx", "mail_subject": "S {customer}",
             "mail_body": "B {period}", "statement_mode": "unified",
-            "to_partner_id": self.billing.id, "cc_partner_ids": [Command.set(self.cc_contact.ids)],
+            "to_email": "ap@customer.example", "cc_emails": "cfo@customer.example",
         }
         rule.with_user(admin).write(changes)
         self.env.cr.precommit.run()
@@ -414,35 +417,35 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         rule = self._rule(mode="custom")
         recipients = self.customer._taj_statement_scheduled_recipients(self.company, rule)
         self.assertFalse(recipients["errors"])
-        self.assertEqual(recipients["email_to"], '"Fixture Billing" <billing@customer.example>')
-        self.assertEqual(recipients["email_cc"], '"Fixture Finance" <finance@customer.example>')
+        self.assertEqual(recipients["email_to"], '"Output fixture customer" <billing@customer.example>')
+        self.assertEqual(recipients["email_cc"], "finance@customer.example")
+        self.assertEqual(rule.recipients_summary, "To billing@customer.example; CC finance@customer.example")
         # The defaults are read again at send time.
-        self.billing.email = "new-billing@customer.example"
+        self.customer.email = "new-billing@customer.example"
         self.assertEqual(
             self.customer._taj_statement_scheduled_recipients(self.company, rule)["email_to"],
-            '"Fixture Billing" <new-billing@customer.example>',
+            '"Output fixture customer" <new-billing@customer.example>',
         )
-        new_contact = self.env["res.partner"].create({
-            "name": "Rule Contact", "parent_id": self.customer.id, "type": "contact", "email": "rule@customer.example",
-        })
-        rule.to_partner_id = new_contact
+        rule.to_email = "rule@customer.example"
         recipients = self.customer._taj_statement_scheduled_recipients(self.company, rule)
-        self.assertEqual(recipients["email_to"], '"Rule Contact" <rule@customer.example>')
-        self.assertEqual(recipients["email_cc"], '"Fixture Finance" <finance@customer.example>')
-        rule.cc_partner_ids = self.billing
+        self.assertEqual(recipients["email_to"], '"Output fixture customer" <rule@customer.example>')
+        self.assertEqual(recipients["email_cc"], "finance@customer.example")
+        rule.cc_emails = "ops@customer.example, cfo@customer.example"
         recipients = self.customer._taj_statement_scheduled_recipients(self.company, rule)
-        self.assertEqual(recipients["email_cc"], '"Fixture Billing" <new-billing@customer.example>')
-        # Overrides must be contacts of the same customer.
+        self.assertEqual(recipients["email_cc"], "ops@customer.example, cfo@customer.example")
+        # Overrides must be valid addresses.
         with self.assertRaises(ValidationError):
-            rule.to_partner_id = self.other_billing
+            rule.to_email = "a@customer.example, b@customer.example"
+        with self.assertRaises(ValidationError):
+            rule.cc_emails = "ops@customer.example, broken"
 
-    def test_a_to_override_replaces_a_missing_billing_contact(self):
-        self.billing.type = "contact"
+    def test_a_to_override_replaces_a_missing_customer_email(self):
+        self.customer.email = False
         rule = self._rule(mode="custom")
-        self.assertIn("no billing contact", "\n".join(
+        self.assertIn("has no email address", "\n".join(
             self.customer._taj_statement_scheduled_recipients(self.company, rule)["errors"],
         ))
-        rule.to_partner_id = self.cc_contact
+        rule.to_email = "ap@customer.example"
         self.assertFalse(self.customer._taj_statement_scheduled_recipients(self.company, rule)["errors"])
 
     # ------------------------------------------------------------------
@@ -463,7 +466,7 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         deliveries = self._run_cron()
         self.assertEqual(deliveries.partner_id, self.other)
         self.assertEqual(deliveries.state, "queued")
-        self.assertEqual(deliveries.mail_id.email_to, '"Other Billing" <billing@other.example>')
+        self.assertEqual(deliveries.mail_id.email_to, '"Other rule customer" <billing@other.example>')
 
     def test_excluded_customer_with_an_enabled_custom_rule_sends_and_a_paused_one_does_not(self):
         self._april_fixture()
@@ -532,9 +535,9 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
 
     def test_rule_override_recipient_is_used_for_the_scheduled_mail(self):
         self._april_fixture()
-        self._rule(mode="custom", to_partner_id=self.cc_contact.id, frequency="daily")
+        self._rule(mode="custom", to_email="ap@customer.example", frequency="daily")
         deliveries = self._run_cron()
-        self.assertEqual(deliveries.mail_id.email_to, '"Fixture Finance" <finance@customer.example>')
+        self.assertEqual(deliveries.mail_id.email_to, '"Output fixture customer" <ap@customer.example>')
 
     # ------------------------------------------------------------------
     # Access, partner shortcut, menus
