@@ -47,7 +47,6 @@ class TajCustomerStatementWizard(models.TransientModel):
     )
     warnings = fields.Text(string="Warnings", readonly=True)
     preview_html = fields.Html(string="Statement Preview", readonly=True)
-    book_control_html = fields.Html(string="Accounting Control", readonly=True)
     correction_of_id = fields.Many2one("taj.customer.statement.issue", readonly=True)
     download_file = fields.Binary(attachment=False, readonly=True)
     download_filename = fields.Char(readonly=True)
@@ -78,12 +77,11 @@ class TajCustomerStatementWizard(models.TransientModel):
     @api.onchange("company_id", "partner_id", "period_start", "period_end", "currency_id", "statement_mode")
     def _onchange_statement_scope(self):
         self.preview_html = False
-        self.book_control_html = False
         self.warnings = False
 
     def write(self, vals):
         if {"company_id", "partner_id", "period_start", "period_end", "currency_id", "statement_mode"} & vals.keys():
-            vals = {**vals, "preview_html": False, "book_control_html": False, "warnings": False}
+            vals = {**vals, "preview_html": False, "warnings": False}
         return super().write(vals)
 
     def _generate_statement(self):
@@ -118,10 +116,9 @@ class TajCustomerStatementWizard(models.TransientModel):
         self.ensure_one()
         return f"DRAFT-{self.id:06d}" + (f"-{currency.name}" if currency else "")
 
-    def _views_for_render(self, statement=None):
+    def _views_for_render(self, statement):
         """One presentation view per statement: one per currency, or the unified one."""
         self.ensure_one()
-        statement = statement if statement is not None else self._statement_for_render()
         self._check_currency_scope(statement)
         scopes = self._statement_scopes(statement)
         forced = self.env.context.get("taj_statement_currency_id")
@@ -152,7 +149,7 @@ class TajCustomerStatementWizard(models.TransientModel):
     def _presentation_for_render(self, statement=None):
         """The single statement a PDF, Excel file or issue is made from."""
         self.ensure_one()
-        views = self._views_for_render(statement)
+        views = self._views_for_render(statement if statement is not None else self._statement_for_render())
         if len(views) != 1:
             raise UserError(
                 _("This customer has no receivable balance or activity up to %s.", self.period_end)
@@ -184,7 +181,7 @@ class TajCustomerStatementWizard(models.TransientModel):
         """Load the dataset and refuse customer-facing output when it cannot be issued.
 
         Scope is enforced inside the service. Financial totals stay in the service;
-        renderers only format the returned fields and never include book_control.
+        renderers only format the returned fields.
         """
         self.ensure_one()
         statement = self._generate_statement()
@@ -198,19 +195,8 @@ class TajCustomerStatementWizard(models.TransientModel):
         self.ensure_one()
         result = self._generate_statement()
         self.warnings = "\n".join(
-            f"{warning.get('code')}: {warning.get('date', warning.get('journal_item_id', ''))}"
-            for warning in result.get("warnings", [])
+            f"{warning['code']}: {warning['date']}" for warning in result["warnings"]
         ) or False
-        book = result["book_control"]
-        presenter = self.env["taj.customer.statement.presentation"]
-        currency_id = self.company_id.currency_id.id
-        self.book_control_html = self.env["ir.qweb"]._render(
-            "taj_customer_statement.book_control",
-            {"currency": book["currency"], "amounts": {
-                key: presenter._amount_text(book[key], currency_id)
-                for key in ("opening", "debits", "credits", "closing")
-            }},
-        )
         if result.get("can_issue", False):
             self.preview_html = self.env["ir.qweb"]._render(
                 "taj_customer_statement.statement_preview",
@@ -272,26 +258,6 @@ class TajCustomerStatementWizard(models.TransientModel):
                    "?download=true&filename_field=download_filename",
             # "self" downloads in place; "download" opens a window the browser blocks as a pop-up.
             "target": "self",
-        }
-
-    def action_issue(self):
-        issues = self._issue_statements()
-        if len(issues) == 1:
-            return {
-                "type": "ir.actions.act_window",
-                "name": _("Issued Customer Statement"),
-                "res_model": issues._name,
-                "res_id": issues.id,
-                "view_mode": "form",
-                "target": "current",
-            }
-        return {
-            "type": "ir.actions.act_window",
-            "name": _("Issued Customer Statements"),
-            "res_model": issues._name,
-            "domain": [("id", "in", issues.ids)],
-            "view_mode": "list,form",
-            "target": "current",
         }
 
     def _latest_archived_issue(self, currency=None):
@@ -420,17 +386,15 @@ class TajCustomerStatementWizard(models.TransientModel):
             raise UserError(_("Configure the Customer Statement sequence before issuing."))
         return number
 
-    def _issue_statement(self, statement=None, currency=None, number=None):
+    def _issue_statement(self, statement, currency, number=None):
         """Issue and archive one statement of this wizard; return the issue.
 
-        ``currency`` picks the statement scope (default: the wizard's selection; an
-        empty record is the unified statement). ``number`` reuses a sequence number
-        that several per-currency issues of one run share.
+        ``currency`` picks the statement scope (an empty record is the unified
+        statement). ``number`` reuses a sequence number that several per-currency
+        issues of one run share.
         """
         self.ensure_one()
-        currency = self.currency_id if currency is None else currency
         self._check_issue_target(currency)
-        statement = statement if statement is not None else self._statement_for_render()
         correction_of = self.correction_of_id
 
         reference = number or self._next_statement_number()

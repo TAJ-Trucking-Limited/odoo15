@@ -95,11 +95,7 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
 
     def _issue_all(self, wizard):
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            action = wizard.action_issue()
-        issues = wizard.env["taj.customer.statement.issue"]
-        if action.get("res_id"):
-            return issues.browse(action["res_id"])
-        return issues.search(action["domain"], order="name")
+            return wizard._issue_statements().sorted("name")
 
     # ------------------------------------------------------------------
     # Mode
@@ -404,9 +400,10 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
             for name in archive.namelist():
                 with zipfile.ZipFile(BytesIO(archive.read(name))) as workbook:
                     scopes[name[-8:-5]] = workbook.read("xl/sharedStrings.xml").decode()
-        self.assertIn("USD only", scopes["USD"])
-        self.assertNotIn("TZS only", scopes["USD"])
-        self.assertIn("TZS only", scopes["TZS"])
+        # Each file's header names its own currency.
+        self.assertIn("<t>USD</t>", scopes["USD"])
+        self.assertNotIn("<t>TZS</t>", scopes["USD"])
+        self.assertIn("<t>TZS</t>", scopes["TZS"])
         # One currency means one ordinary download.
         # (discard_logo_check skips the one-time "configure your report layout" detour for administrators.)
         single = self._currency_wizard(self.usd).with_context(discard_logo_check=True).action_export_excel()

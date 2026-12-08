@@ -3,19 +3,7 @@ from odoo import api, models
 from odoo.tools.misc import formatLang
 
 
-SHIPMENT_FIELDS = (
-    "trip_details",
-    "bill_of_lading",
-    "file_no",
-    "trip_type",
-    "truck",
-    "container_number",
-    "consignee",
-)
-POSITION_AMOUNTS = (
-    "opening", "debits", "credits", "allocation_effect", "outstanding", "due_today", "gross_overdue",
-    "genuine_unapplied_credit", "pending_fx_clearing", "closing",
-)
+POSITION_AMOUNTS = ("opening", "debits", "credits", "allocation_effect", "closing", "gross_overdue")
 
 
 class TajCustomerStatementPresentation(models.AbstractModel):
@@ -23,20 +11,20 @@ class TajCustomerStatementPresentation(models.AbstractModel):
 
     Financial totals stay in the service. This layer only labels rows, keeps
     currency components separate, surfaces recorded allocation applications,
-    and attaches shipment enrichment. book_control and warnings never appear.
+    and attaches shipment enrichment. Warnings never appear.
     """
 
     _name = "taj.customer.statement.presentation"
     _description = "TAJ Customer Statement Presentation"
 
     @api.model
-    def _present(self, statement, company_name="", customer_name="", shipment_by_move=None, currency_id=False):
+    def _present(self, statement, company_name="", customer_name="", currency_id=False):
         currency = self.env["res.currency"].browse(currency_id) if currency_id else None
         if currency:
             statement = self._scope_to_currency(statement, currency.id)
-        documents = self._collect_documents(statement, include_shipments=shipment_by_move is None)
+        documents = self._collect_documents(statement)
         rows = [
-            self._present_row(txn, documents.get(txn["move_id"], {}), shipment_by_move, currency)
+            self._present_row(txn, documents.get(txn["move_id"], {}))
             for txn in statement.get("transactions", [])
         ]
         view = {
@@ -81,14 +69,8 @@ class TajCustomerStatementPresentation(models.AbstractModel):
         row and the totals row. Every figure comes from the service's position for this
         currency, so preview, PDF and XLSX read the same numbers.
         """
-        position = next(iter(view["currency_positions"]), None)
-        if position is None:
-            # A currency without receivable items still gets a whole, zero statement.
-            zero = {field: 0.0 for field in POSITION_AMOUNTS}
-            position = {
-                **zero, "currency_id": currency.id, "currency": currency.name,
-                "display": {field: self._amount_text(0.0, currency.id) for field in POSITION_AMOUNTS},
-            }
+        # Callers only ask for a currency that has a position (see the wizard's scopes).
+        position = view["currency_positions"][0]
         balance = position["opening"]
         for row in view["rows"]:
             running = next(
@@ -108,10 +90,8 @@ class TajCustomerStatementPresentation(models.AbstractModel):
     def currency_scope_values(self, currency=None):
         """Label a statement's currency scope. All Currencies is the unified statement."""
         return {
-            "currency_scope_id": currency.id if currency else False,
             "currency_scope_code": currency.name if currency else "",
             "currency_scope": f"{currency.name} only" if currency else "All Currencies",
-            "is_currency_filtered": bool(currency),
         }
 
     @api.model
@@ -122,7 +102,7 @@ class TajCustomerStatementPresentation(models.AbstractModel):
         dataset, so positions are kept as calculated. A posted document stays a
         single row when it carries an amount in the selected currency or an
         allocation that settles or applies the selected currency. Its amounts in
-        other currencies move to ``excluded_items`` and never reach totals.
+        other currencies are dropped; the row keeps the label of the whole document.
         """
         transactions = []
         for txn in statement.get("transactions", []):
@@ -135,10 +115,8 @@ class TajCustomerStatementPresentation(models.AbstractModel):
                 continue
             transactions.append({
                 **txn,
+                "label": self.transaction_label(txn),
                 "items": items,
-                "excluded_items": [
-                    item for item in txn.get("items", []) if item["currency_id"] != currency_id
-                ],
                 "allocations": allocations,
                 "running_positions": [
                     position for position in txn.get("running_positions", [])
@@ -163,13 +141,9 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             return "Invoice"
         if kind == "exchange_adjustment":
             return "Exchange Adjustment"
-        if kind in ("payment", "bank_receipt"):
+        if kind == "receipt":
             return "Receipt"
-        # Label from the whole posted document, including amounts a currency filter hid.
-        amounts = [
-            item["amount"] for item in txn.get("items", []) + txn.get("excluded_items", [])
-            if item["amount"]
-        ]
+        amounts = [item["amount"] for item in txn.get("items", []) if item["amount"]]
         if amounts and all(amount < 0 for amount in amounts):
             return "Receipt"
         return "Journal Entry"
@@ -211,48 +185,31 @@ class TajCustomerStatementPresentation(models.AbstractModel):
                 "currency": items[0].get("currency") or "",
                 "currency_id": currency_id,
                 "amount": amount,
-                "amount_text": self._amount_text(amount, currency_id),
                 "debit": max(amount, 0),
                 "credit": max(-amount, 0),
                 "absolute_amount_text": self._amount_text(abs(amount), currency_id),
                 "maturity": dated[0] if dated else "",
-                "installment_count": len(items),
                 "installment_note": note,
             })
         return components
 
     @api.model
-    def _present_row(self, txn, document, shipment_by_move, scope_currency=None):
+    def _present_row(self, txn, document):
         components = self._merge_components(txn)
         applications = [
             self._present_application(txn, allocation)
             for allocation in txn.get("allocations", [])
         ]
-        shipments = (
-            shipment_by_move.get(txn["move_id"], []) if shipment_by_move is not None
-            else document.get("shipments", [])
-        )
         invoice_date = (
             document.get("invoice_date") if txn["kind"] in ("out_invoice", "out_refund")
             else txn.get("date")
         )
-        excluded = [
-            f"{item.get('currency') or ''} "
-            f"{self._amount_text(abs(item['amount']), item['currency_id'])} "
-            f"{'debit' if item['amount'] > 0 else 'credit'}"
-            for item in txn.get("excluded_items", [])
-        ]
-        excluded_note = (
-            f"Posted amount not included in {scope_currency.name} totals: {', '.join(excluded)}"
-            if excluded and scope_currency else ""
-        )
         return {
             "date": txn.get("date") or "",
             "invoice_date": invoice_date or "",
-            "excluded_note": excluded_note,
             "move_id": txn.get("move_id"),
             "reference": txn.get("reference") or "",
-            "label": self.transaction_label(txn),
+            "label": txn.get("label") or self.transaction_label(txn),
             "components": components,
             "installment_notes": [
                 component["installment_note"] for component in components if component["installment_note"]
@@ -262,9 +219,7 @@ class TajCustomerStatementPresentation(models.AbstractModel):
                 {**position, "amount_text": self._amount_text(position["amount"], position["currency_id"])}
                 for position in txn.get("running_positions", [])
             ],
-            "shipments": [
-                self._normalize_shipment(shipment) for shipment in shipments
-            ],
+            "shipments": document.get("shipments", []),
         }
 
     @api.model
@@ -308,7 +263,6 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             "receipt_amount": receipt_amount,
             "invoice_currency": invoice_currency,
             "invoice_amount": invoice_amount,
-            "counterpart_reference": counterpart,
             "is_fx_clearing": is_fx,
             "note": note,
         }
@@ -319,14 +273,7 @@ class TajCustomerStatementPresentation(models.AbstractModel):
         return formatLang(self.env, amount, digits=currency.decimal_places)
 
     @api.model
-    def _normalize_shipment(self, shipment):
-        return {
-            field: (shipment.get(field) or "") if isinstance(shipment, dict) else ""
-            for field in SHIPMENT_FIELDS
-        }
-
-    @api.model
-    def _collect_documents(self, statement, include_shipments):
+    def _collect_documents(self, statement):
         move_ids = [
             txn["move_id"]
             for txn in statement.get("transactions", [])
@@ -345,8 +292,6 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             if move.move_type not in ("out_invoice", "out_refund"):
                 continue
             document["invoice_date"] = move.invoice_date.isoformat() if move.invoice_date else ""
-            if not include_shipments:
-                continue
             shipments = {}
             for line in move.invoice_line_ids.filtered(lambda line: line.display_type == "product"):
                 for key, shipment in self._shipments_from_line(line, company, customer):

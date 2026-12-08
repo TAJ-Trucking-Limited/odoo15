@@ -14,8 +14,8 @@ class TajCustomerStatementService(models.AbstractModel):
     def generate(self, company_id, partner_id, period_start, period_end):
         """Return a JSON-ready dataset for internal Accounting use.
 
-        Book totals are company-currency controls. Customer positions and
-        allocations use the original currency of each receivable item.
+        Customer positions and allocations use the original currency of each
+        receivable item.
         """
         if not (self.env.su or self.env.user.has_group("taj_customer_statement.group_customer_statement")):
             raise AccessError(_("Customer Statement access is required."))
@@ -50,9 +50,7 @@ class TajCustomerStatementService(models.AbstractModel):
             [*scope, ("date", "<=", end)], order="date, move_id, id",
         )
         allocations = self._allocation_state(lines, scope, opening_date, end)
-        positions, transactions, book = self._build_statement(
-            lines, allocations, company.currency_id, opening_date,
-        )
+        positions, transactions = self._build_statement(lines, allocations, opening_date)
         warnings = allocations["warnings"]
         return {
             "company_id": company.id,
@@ -61,7 +59,6 @@ class TajCustomerStatementService(models.AbstractModel):
             "period_end": end.isoformat(),
             "transactions": transactions,
             "currency_positions": positions,
-            "book_control": book,
             "warnings": warnings,
             "can_issue": not any(warning["code"] == "cross_scope_allocation" for warning in warnings),
         }
@@ -154,12 +151,11 @@ class TajCustomerStatementService(models.AbstractModel):
         }
 
     @api.model
-    def _build_statement(self, lines, allocations, company_currency, opening_date):
+    def _build_statement(self, lines, allocations, opening_date):
         currency_positions = {}
         currencies = {}
         rows = {}
         running = defaultdict(float)
-        opening_book = debits = credits = 0.0
         cutoff = allocations["cutoff"]
         fx_ids = allocations["fx_ids"]
 
@@ -169,42 +165,25 @@ class TajCustomerStatementService(models.AbstractModel):
             position = currency_positions.setdefault(currency.id, {
                 "currency_id": currency.id, "currency": currency.name,
                 "opening": 0.0, "debits": 0.0, "credits": 0.0, "allocation_effect": 0.0,
-                "closing": 0.0, "outstanding": 0.0, "due_today": 0.0, "gross_overdue": 0.0,
-                "genuine_unapplied_credit": 0.0, "pending_fx_clearing": 0.0,
+                "closing": 0.0, "gross_overdue": 0.0,
             })
             native = line.amount_currency
             residual = currency.round(native + allocations["closing"][line.id])
             move = line.move_id
             is_fx = move.id in fx_ids or move.reversed_entry_id.id in fx_ids
-            clearing = min(abs(residual), allocations["pending"][line.id])
-            if is_fx:
-                clearing = abs(residual)
 
             position["closing"] += residual
-            position["pending_fx_clearing"] += clearing
-            if residual < 0:
-                position["genuine_unapplied_credit"] += -residual - clearing
-            elif residual > 0 and not is_fx:
-                outstanding = residual - clearing
-                position["outstanding"] += outstanding
-                if line.date_maturity and line.date_maturity < cutoff:
-                    position["gross_overdue"] += outstanding
-                elif line.date_maturity == cutoff:
-                    position["due_today"] += outstanding
-                elif not line.date_maturity and not currency.is_zero(outstanding):
-                    allocations["warnings"].append({
-                        "code": "missing_maturity", "journal_item_id": line.id,
-                    })
+            # Overdue: a matured debit residual, less the part a posted FX move after
+            # the cutoff will clear. An FX move's own residual is never overdue.
+            if residual > 0 and not is_fx and line.date_maturity and line.date_maturity < cutoff:
+                position["gross_overdue"] += residual - min(residual, allocations["pending"][line.id])
 
             if line.date <= opening_date:
-                opening_book += line.balance
                 opening_native = native + allocations["opening"][line.id]
                 position["opening"] += opening_native
                 running[currency.id] += opening_native
                 continue
 
-            debits += line.debit
-            credits += line.credit
             position["debits"] += max(0.0, native)
             position["credits"] += max(0.0, -native)
             key = (line.date, move.id)
@@ -216,8 +195,6 @@ class TajCustomerStatementService(models.AbstractModel):
                 "currency": currency.name,
                 "amount": native,
                 "maturity": line.date_maturity.isoformat() if line.date_maturity else None,
-                "cutoff_residual": residual,
-                "pending_fx_clearing": currency.round(clearing),
             })
 
         for key in sorted(rows.keys() | allocations["activity"].keys()):
@@ -246,25 +223,15 @@ class TajCustomerStatementService(models.AbstractModel):
             for field in position.keys() - {"currency_id", "currency"}:
                 position[field] = currency.round(position[field])
             positions.append(position)
-
-        book = {
-            "currency": company_currency.name,
-            "opening": company_currency.round(opening_book),
-            "debits": company_currency.round(debits),
-            "credits": company_currency.round(credits),
-            "closing": company_currency.round(opening_book + debits - credits),
-        }
-        return positions, [rows[key] for key in sorted(rows)], book
+        return positions, [rows[key] for key in sorted(rows)]
 
     @api.model
     def _transaction_row(self, move, is_fx, posting_date):
         kind = move.move_type
         if is_fx:
             kind = "exchange_adjustment"
-        elif move.origin_payment_id:
-            kind = "payment"
-        elif move.statement_line_id:
-            kind = "bank_receipt"
+        elif move.origin_payment_id or move.statement_line_id:
+            kind = "receipt"
         return {
             "date": posting_date.isoformat(), "move_id": move.id, "reference": move.name,
             "kind": kind, "items": [],

@@ -99,13 +99,9 @@ class TestCustomerStatement(TransactionCase):
     def test_april_matches_captured_native_controls(self):
         self._april_fixture()
         statement = self._generate()
-        self.assertEqual(statement["book_control"], {
-            "currency": "TZS", "opening": 2_500_000, "debits": 75_000,
-            "credits": 1_950_000, "closing": 625_000,
-        })
         positions = self._positions(statement)
         self.assertEqual(positions["USD"]["opening"], 1000)
-        self.assertEqual(positions["USD"]["outstanding"], 250)
+        self.assertEqual(positions["USD"]["closing"], 250)
         self.assertEqual(positions["USD"]["gross_overdue"], 0)
         self.assertEqual(positions["TZS"]["gross_overdue"], 0)
         self.assertEqual(positions["TZS"]["closing"], 0)
@@ -125,26 +121,15 @@ class TestCustomerStatement(TransactionCase):
         self._partial(opening, future, 100, 100, 100)
         statement = self._generate(customer=child)
         self.assertEqual(statement["transactions"], [])
-        self.assertEqual(statement["book_control"]["opening"], 100)
-        self.assertEqual(statement["book_control"]["closing"], 100)
-        self.assertEqual(self._positions(statement)["TZS"]["outstanding"], 100)
+        tzs = self._positions(statement)["TZS"]
+        self.assertEqual((tzs["opening"], tzs["closing"]), (100, 100))
 
-    def test_due_today_keeps_outstanding_and_is_not_overdue(self):
+    def test_due_on_the_end_date_is_not_overdue(self):
         self._april_fixture()
         today = self._positions(self._generate(date(2026, 5, 17)))["USD"]
         tomorrow = self._positions(self._generate(date(2026, 5, 18)))["USD"]
-        self.assertEqual((today["outstanding"], today["due_today"], today["gross_overdue"]), (250, 250, 0))
-        self.assertEqual((tomorrow["due_today"], tomorrow["gross_overdue"]), (0, 250))
-
-    def test_genuine_credit_and_fx_clearing_have_separate_positions(self):
-        self._april_fixture()
-        self._post(date(2026, 4, 17), self.tzs, [(-260_000, -260_000, False)])
-        self._post(date(2026, 4, 17), self.usd, [(-260_000, -100, False)])
-        position = self._positions(self._generate(date(2026, 4, 18)))
-        self.assertEqual(position["TZS"]["genuine_unapplied_credit"], 260_000)
-        self.assertEqual(position["TZS"]["pending_fx_clearing"], 50_000)
-        self.assertEqual(position["USD"]["genuine_unapplied_credit"], 100)
-        self.assertEqual(position["USD"]["outstanding"], 500)
+        self.assertEqual((today["closing"], today["gross_overdue"]), (250, 0))
+        self.assertEqual((tomorrow["closing"], tomorrow["gross_overdue"]), (250, 250))
 
     def test_readonly_accountant_needs_the_customer_statement_group(self):
         readonly = new_test_user(
@@ -185,10 +170,8 @@ class TestCustomerStatement(TransactionCase):
         self.assertEqual(sorted(item["maturity"] for item in row["items"]), ["2026-04-20", "2026-05-20"])
         usd = self._positions(statement)["USD"]
         self.assertEqual(usd["debits"], 1000)
-        self.assertEqual(usd["outstanding"], 1000)
+        self.assertEqual(usd["closing"], 1000)
         self.assertEqual(usd["gross_overdue"], 500)
-        self.assertEqual(usd["due_today"], 0)
-        self.assertEqual(statement["book_control"]["debits"], 2_500_000)
         self.assertEqual(row["running_positions"], [{"currency_id": self.usd.id, "currency": "USD", "amount": 1000}])
 
     def test_unauthorized_company_and_user_are_rejected(self):

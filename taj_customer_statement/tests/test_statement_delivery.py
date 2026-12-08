@@ -6,10 +6,9 @@ not send mail during tests, and outcomes are simulated through the queue's own
 post-processing hook.
 """
 from datetime import date, datetime
-from io import BytesIO
 from unittest.mock import patch
-import zipfile
 
+from lxml import html as lxml_html
 import psycopg2
 
 from odoo import Command, SUPERUSER_ID, fields
@@ -80,17 +79,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             "currency_id": currency.id if currency else False,
         })
 
-    def _xlsx_strings(self, wizard):
-        from xlsxwriter.workbook import Workbook
-        buffer = BytesIO()
-        workbook = Workbook(buffer, {"in_memory": True})
-        self.env["report.taj_customer_statement.report_customer_statement_xlsx"].generate_xlsx_report(
-            workbook, None, wizard,
-        )
-        workbook.close()
-        with zipfile.ZipFile(BytesIO(buffer.getvalue())) as archive:
-            return archive.read("xl/sharedStrings.xml").decode("utf-8", "ignore")
-
     def _send_manual(self, wizard, attach_xlsx=False):
         action = wizard.action_open_send()
         sender = wizard.env["taj.customer.statement.send"].browse(action["res_id"])
@@ -102,8 +90,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
     def _issue(self, wizard=None):
         """Issue and archive through the wizard with a stand-in PDF; return the issue."""
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            action = (wizard or self._currency_wizard()).action_issue()
-        return self.env["taj.customer.statement.issue"].browse(action["res_id"])
+            return (wizard or self._currency_wizard())._issue_statements()
 
     def _correction_wizard(self, issue):
         wizard = self._currency_wizard(issue.currency_id)
@@ -147,12 +134,15 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         wizard = self._currency_wizard()
         view = wizard._presentation_for_render()
         self.assertEqual(view["currency_scope"], "All Currencies")
-        self.assertFalse(view["is_currency_filtered"])
+        self.assertFalse(view.get("layout"))
         self.assertEqual(view["currency_positions"], unified["currency_positions"])
         self.assertEqual([row["move_id"] for row in view["rows"]], [row["move_id"] for row in unified["rows"]])
         wizard.action_generate()
-        self.assertNotIn("Currency scope", wizard.preview_html)
-        self.assertNotIn("Currency scope", self._xlsx_strings(wizard))
+        self.assertNotIn("Currency:", wizard.preview_html)
+        # No header currency line; the only "Currency" cell in column A heads the summary table.
+        self.assertEqual(
+            [row.get("B") for row in self._xlsx_rows(wizard) if row.get("A") == "Currency"], ["Opening"],
+        )
 
     def test_usd_only_shows_the_tzs_receipt_settlement_without_tzs_totals(self):
         self._april_fixture()
@@ -162,13 +152,15 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual([pos["currency"] for pos in view["currency_positions"]], ["USD"])
         full_usd = next(pos for pos in full["currency_positions"] if pos["currency"] == "USD")
         self.assertEqual(view["currency_positions"][0], full_usd)
-        self.assertEqual(view["currency_positions"][0]["outstanding"], 250)
+        self.assertEqual(view["currency_positions"][0]["closing"], 250)
         receipts = [row for row in view["rows"] if row["label"] == "Receipt"]
         self.assertEqual(len(receipts), 2)
-        first = next(row for row in receipts if "1,300,000.00" in row["excluded_note"])
-        # One row per posted document; its TZS amount stays out of the USD columns.
+        first = next(row for row in receipts if any(
+            app["receipt_amount"] == 1_250_000 for app in row["applications"]
+        ))
+        # One row per posted document, labelled from the whole document; its TZS amount
+        # stays out of the USD columns.
         self.assertEqual(first["components"], [])
-        self.assertIn("not included in USD totals: TZS 1,300,000.00 credit", first["excluded_note"])
         settle = next(app for app in first["applications"] if not app["is_fx_clearing"])
         self.assertEqual((settle["invoice_currency"], settle["invoice_amount"]), ("USD", 500))
         self.assertEqual((settle["receipt_currency"], settle["receipt_amount"]), ("TZS", 1_250_000))
@@ -187,7 +179,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             component["amount"] == -1_300_000 for component in row["components"]
         ))
         self.assertEqual({component["currency"] for component in first["components"]}, {"TZS"})
-        self.assertFalse(first["excluded_note"])
         self.assertTrue(any(app["invoice_currency"] == "USD" for app in first["applications"]))
         self.assertTrue([row for row in view["rows"] if row["label"] == "Exchange Adjustment"])
 
@@ -201,7 +192,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         view = wizard._presentation_for_render()
         self.assertEqual(view["rows"], [])
         self.assertEqual(view["currency_positions"][0]["opening"], 100)
-        self.assertEqual(view["currency_positions"][0]["outstanding"], 100)
+        self.assertEqual(view["currency_positions"][0]["closing"], 100)
         wizard.action_generate()
         self.assertIn("No transactions", wizard.preview_html)
         wizard.currency_id = eur
@@ -214,31 +205,26 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         wizard.action_generate()
         pdf_action = self.env.ref("taj_customer_statement.action_report_taj_customer_statement_pdf")
         pdf_html, _kind = self.env["ir.actions.report"]._render_qweb_html(pdf_action.report_name, wizard.ids)
-        pdf_html = pdf_html.decode()
-        shared = self._xlsx_strings(wizard)
-        note = "Posted amount not included in USD totals: TZS 1,300,000.00 credit"
-        for output in (wizard.preview_html, pdf_html, shared):
-            self.assertIn("USD only", output)
-            self.assertIn(note, output)
-            self.assertNotIn("Internal Partner Ledger Control", output)
-        for output in (wizard.preview_html, pdf_html):
-            self.assertIn("Single-currency statement", output)
-        self.assertIn("Currency scope", shared)
+        # The currency is stated once, in the header, in every output.
+        for markup in (wizard.preview_html, pdf_html.decode()):
+            text = " ".join(lxml_html.fromstring(markup).text_content().split())
+            self.assertEqual(text.count("Currency: USD"), 1)
+            self.assertEqual(text.count("Currency:"), 1)
+        self.assertEqual(
+            [(row["A"], row["B"]) for row in self._xlsx_rows(wizard) if row.get("A") == "Currency"],
+            [("Currency", "USD")],
+        )
 
     def test_filtered_issue_archives_its_scope_and_corrections_keep_it(self):
         self._april_fixture()
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            usd_issue = self.env["taj.customer.statement.issue"].browse(
-                self._currency_wizard(self.usd).action_issue()["res_id"],
-            )
-            all_issue = self.env["taj.customer.statement.issue"].browse(
-                self._currency_wizard().action_issue()["res_id"],
-            )
+            usd_issue = self._currency_wizard(self.usd)._issue_statements()
+            all_issue = self._currency_wizard()._issue_statements()
         self.assertTrue(usd_issue.name.endswith("-USD"))
         self.assertEqual(usd_issue.currency_id, self.usd)
         self.assertEqual(usd_issue.currency_scope, "USD only")
         self.assertEqual(usd_issue.dataset["currency_scope"]["currency"], "USD")
-        self.assertTrue(usd_issue.dataset["presentation"]["is_currency_filtered"])
+        self.assertEqual(usd_issue.dataset["presentation"]["layout"], "currency")
         self.assertEqual(usd_issue.dataset["presentation"]["reference"], usd_issue.name)
         self.assertTrue(usd_issue.with_context(bin_size=False).xlsx_file)
         self.assertFalse(all_issue.currency_id)
@@ -250,11 +236,11 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         wrong_scope = self._currency_wizard()
         wrong_scope.correction_of_id = usd_issue
         with self.assertRaisesRegex(UserError, "currency scope"):
-            wrong_scope.action_issue()
+            wrong_scope._issue_statements()
         same_scope = self._currency_wizard(self.usd)
         same_scope.correction_of_id = usd_issue
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            correction = usd_issue.browse(same_scope.action_issue()["res_id"])
+            correction = same_scope._issue_statements()
         self.assertEqual(correction.currency_scope, "USD only")
         self.assertTrue(correction.name.endswith("-USD"))
 
@@ -519,8 +505,8 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(issue.currency_scope, "All Currencies")
         positions = {row["currency"]: row for row in issue.dataset["presentation"]["currency_positions"]}
         self.assertEqual(set(positions), {"USD", "TZS"})
-        self.assertEqual(positions["USD"]["outstanding"], 250)
-        self.assertEqual(positions["TZS"]["outstanding"], 0)
+        self.assertEqual(positions["USD"]["closing"], 250)
+        self.assertEqual(positions["TZS"]["closing"], 0)
         self.assertIn("Qualifying statements: All Currencies.", delivery.log)
         mail = delivery.mail_id
         self.assertEqual(mail.email_to, '"Fixture Billing" <billing@customer.example>')
@@ -605,7 +591,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         issues = self.env["taj.customer.statement.issue"]
         original = self._issue()
         with self.assertRaisesRegex(UserError, "Prepare Correction"):
-            self._currency_wizard().action_issue()
+            self._currency_wizard()._issue_statements()
         self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 1)
         # Another currency scope is a different statement.
         usd_issue = self._issue(self._currency_wizard(self.usd))
@@ -617,7 +603,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         first = self._issue(self._correction_wizard(original))
         self.assertEqual(first.correction_of_id, original)
         with self.assertRaisesRegex(UserError, f"already corrected.*latest statement in its chain, {first.name}"):
-            self._correction_wizard(original).action_issue()
+            self._correction_wizard(original)._issue_statements()
         with mute_logger("odoo.sql_db"), self.assertRaises(psycopg2.IntegrityError), self.env.cr.savepoint():
             first.sudo().copy({"name": "CS/DUPLICATE-CORRECTION"})
         second = self._issue(self._correction_wizard(first))
@@ -636,7 +622,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         wrong = self._currency_wizard(self.usd)
         wrong.correction_of_id = second
         with self.assertRaisesRegex(UserError, "currency scope"):
-            wrong.action_issue()
+            wrong._issue_statements()
 
     def test_manual_send_with_an_existing_issue_sends_it_without_a_new_issue(self):
         self._april_fixture()
@@ -663,7 +649,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(second.sudo().mail_id.attachment_ids.mapped("name"), [issue.pdf_filename])
         self.assertEqual(issue.delivery_ids, first | second)
         with self.assertRaisesRegex(UserError, "Prepare Correction"):
-            self._currency_wizard().action_issue()
+            self._currency_wizard()._issue_statements()
 
         # A correction is issued, then sent; later sends use the correction.
         correction_wizard = self._correction_wizard(issue)

@@ -8,17 +8,11 @@ class ReportTajCustomerStatementPdf(models.AbstractModel):
     _description = "TAJ Customer Statement PDF"
     _statement_model = "taj.customer.statement.wizard"
 
-    def _prepare_statement_view(self, wizard):
-        return wizard._presentation_for_render()
-
     def _get_report_values(self, docids, data=None):
         records = self.env[self._statement_model].browse(docids).sudo(False)
         if not records:
             raise UserError(_("No customer statement to render."))
-        statements = {
-            record.id: self._prepare_statement_view(record)
-            for record in records
-        }
+        statements = {record.id: record._presentation_for_render() for record in records}
         return {
             "doc_ids": records.ids,
             "doc_model": self._statement_model,

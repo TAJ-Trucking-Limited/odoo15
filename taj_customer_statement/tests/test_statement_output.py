@@ -102,13 +102,24 @@ class TestCustomerStatementOutput(TransactionCase):
             self.company.id, (customer or self.customer).id, start, end,
         )
 
-    def _present(self, statement, shipment_by_move=None):
+    def _present(self, statement):
         return self.presentation._present(
             statement,
             company_name=self.company.name,
             customer_name=self.customer.name,
-            shipment_by_move=shipment_by_move,
         )
+
+    def _with_shipments(self, shipments_by_move):
+        """Attach fixture shipments to documents, as invoice enrichment would."""
+        collect = type(self.presentation)._collect_documents
+
+        def collect_with_shipments(presenter, statement):
+            documents = collect(presenter, statement)
+            for move_id, shipments in shipments_by_move.items():
+                documents[move_id]["shipments"] = shipments
+            return documents
+
+        return patch.object(type(self.presentation), "_collect_documents", collect_with_shipments)
 
     def _wizard(self, end=date(2026, 4, 30)):
         return self.env["taj.customer.statement.wizard"].create({
@@ -121,10 +132,9 @@ class TestCustomerStatementOutput(TransactionCase):
     def test_april_presentation_shows_receipt_and_applied_invoice_currency(self):
         self._april_fixture()
         view = self._present(self._generate())
-        self.assertNotIn("book_control", view)
         self.assertNotIn("warnings", view)
         usd = next(pos for pos in view["currency_positions"] if pos["currency"] == "USD")
-        self.assertEqual(usd["outstanding"], 250)
+        self.assertEqual(usd["closing"], 250)
         self.assertEqual(usd["gross_overdue"], 0)
 
         receipts = [row for row in view["rows"] if row["label"] == "Receipt"]
@@ -270,9 +280,9 @@ class TestCustomerStatementOutput(TransactionCase):
         # Totals, aging and the running balance come from the service and do not change.
         position = next(pos for pos in view["currency_positions"] if pos["currency"] == "USD")
         service_position = next(pos for pos in statement["currency_positions"] if pos["currency"] == "USD")
-        for field in ("debits", "outstanding", "gross_overdue", "due_today", "closing"):
+        for field in ("debits", "gross_overdue", "closing"):
             self.assertEqual(position[field], service_position[field])
-        self.assertEqual((position["debits"], position["outstanding"], position["gross_overdue"]), (250, 250, 150))
+        self.assertEqual((position["debits"], position["closing"], position["gross_overdue"]), (250, 250, 150))
         row = next(row for row in view["rows"] if row["move_id"] == move.id)
         self.assertEqual([pos["amount"] for pos in row["running_positions"]], [250])
         self.assertIn(note, wizard.preview_html)
@@ -358,10 +368,8 @@ class TestCustomerStatementOutput(TransactionCase):
                 "consignee": "Consignee B",
             },
         ]
-        view = self._present(
-            self._generate(),
-            shipment_by_move={move_id: shipments},
-        )
+        with self._with_shipments({move_id: shipments}):
+            view = self._present(self._generate())
         row = next(item for item in view["rows"] if item["move_id"] == move_id)
         self.assertEqual(len(row["shipments"]), 2)
         self.assertEqual(row["shipments"][0]["container_number"], "CONT-A")
@@ -392,18 +400,16 @@ class TestCustomerStatementOutput(TransactionCase):
     def test_missing_shipment_fields_are_blank(self):
         lines = self._post(date(2026, 4, 9), self.tzs, [(100, 100, False)])
         move_id = lines.move_id.id
-        view = self._present(
-            self._generate(),
-            shipment_by_move={move_id: [{
-                "trip_details": "",
-                "bill_of_lading": "",
-                "file_no": "ONLY-FILE",
-                "trip_type": "",
-                "truck": "",
-                "container_number": "",
-                "consignee": "",
-            }]},
-        )
+        with self._with_shipments({move_id: [{
+            "trip_details": "",
+            "bill_of_lading": "",
+            "file_no": "ONLY-FILE",
+            "trip_type": "",
+            "truck": "",
+            "container_number": "",
+            "consignee": "",
+        }]}):
+            view = self._present(self._generate())
         row = next(item for item in view["rows"] if item["move_id"] == move_id)
         shipment = row["shipments"][0]
         self.assertEqual(shipment["file_no"], "ONLY-FILE")
@@ -461,26 +467,31 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(preview_action["target"], "new")
         self.assertEqual(preview_action["res_id"], wizard.id)
 
-    def test_customer_layout_and_internal_book_control(self):
+    def test_customer_layout(self):
         self._april_fixture()
         wizard = self._wizard()
         wizard.action_generate()
         self.assertIn("TAJ Customer Statement", wizard.preview_html)
         self.assertIn("Draft reference", wizard.preview_html)
         self.assertIn("Generated", wizard.preview_html)
-        self.assertIn("Net Balance Due", wizard.preview_html)
-        self.assertIn("Total Debit", wizard.preview_html)
-        self.assertIn("Total Credit", wizard.preview_html)
-        self.assertIn("Totals by Currency", wizard.preview_html)
-        self.assertNotIn("625,000.00</td>", wizard.preview_html)
-        self.assertIn("625,000.00", wizard.book_control_html)
-        self.assertIn("Internal Partner Ledger Control", wizard.book_control_html)
+        summary = lxml_html.fromstring(wizard.preview_html).xpath(
+            "//h3[normalize-space(.) = 'Summary by Currency']/following-sibling::table[1]"
+        )[0]
+        self.assertEqual([cell.text_content().strip() for cell in summary.xpath("./thead/tr/th")], [
+            "Currency", "Opening", "Total Debit", "Total Credit", "Settlement Effect",
+            "Total Balance Due", "Total Overdue",
+        ])
+        usd = next(
+            [cell.text_content().strip() for cell in row]
+            for row in summary.xpath("./tbody/tr") if row[0].text_content().strip() == "USD"
+        )
+        self.assertEqual(usd, ["USD", "1,000.00", "0.00", "0.00", "-750.00", "250.00", "0.00"])
+        self.assertEqual(wizard.preview_html.count("Summary by Currency"), 1)
         pdf_action = self.env.ref("taj_customer_statement.action_report_taj_customer_statement_pdf")
         self.assertEqual(pdf_action.paperformat_id.orientation, "Landscape")
         html, _kind = self.env["ir.actions.report"]._render_qweb_html(pdf_action.report_name, wizard.ids)
         self.assertIn(b'class="page"', html)
         self.assertIn(b'class="topage"', html)
-        self.assertNotIn(b"Internal Partner Ledger Control", html)
         receipt = next(row for row in wizard._presentation_for_render()["rows"] if row["label"] == "Receipt")
         self.assertEqual(receipt["components"][0]["maturity"], "")
         self.assertEqual(receipt["components"][0]["credit"], 1_300_000)
@@ -531,7 +542,7 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(receipt_row["label"], "Receipt")
         self.assertNotEqual(refund_row["label"], receipt_row["label"])
 
-    def test_xlsx_literal_text_numeric_money_excludes_internal_control(self):
+    def test_xlsx_literal_text_and_numeric_money(self):
         self._april_fixture()
         wizard = self._wizard()
         report = self.env["report.taj_customer_statement.report_customer_statement_xlsx"]
@@ -546,17 +557,11 @@ class TestCustomerStatementOutput(TransactionCase):
             sheet = archive.read("xl/worksheets/sheet1.xml").decode("utf-8", "ignore")
         self.assertIn(self.customer.name, shared)
         self.assertIn("Receipt", shared)
-        self.assertNotIn("book_control", shared)
         self.assertNotIn("Can issue", shared)
         self.assertNotIn("warnings", shared.lower())
-        # Internal Partner Ledger TZS closing control stays out of the customer file.
-        self.assertNotIn("Book control", shared)
-        self.assertNotIn("Partner Ledger", shared)
         # Monetary cells must be numeric in the sheet XML, not shared-string text.
         self.assertRegex(sheet, r"<v>250(\.0+)?</v>")
         self.assertRegex(sheet, r"<v>-?1300000(\.0+)?</v>")
-        # Applied settlement text may mention 625000; the TZS position closing must not.
-        self.assertNotRegex(sheet, r"<c[^>]*r=\"K[0-9]+\"[^>]*>\s*<v>625000")
 
     def test_direct_pdf_and_xlsx_blocked_when_can_issue_false(self):
         other_customer = self.env["res.partner"].create({"name": "Different output customer"})
@@ -622,13 +627,12 @@ class TestCustomerStatementOutput(TransactionCase):
         original_pdf = b"%PDF-1.4 fixture"
         report_class = type(self.env["ir.actions.report"])
         with patch.object(report_class, "_render_qweb_pdf", return_value=(original_pdf, "pdf")):
-            action = self._wizard().action_issue()
-        issue = self.env["taj.customer.statement.issue"].browse(action["res_id"])
+            issue = self._wizard()._issue_statements()
         self.assertTrue(issue.name.startswith("CS/"))
         self.assertFalse(issue.dataset["presentation"]["is_draft"])
         self.assertEqual(issue.dataset["presentation"]["reference"], issue.name)
         usd = next(row for row in issue.dataset["presentation"]["currency_positions"] if row["currency"] == "USD")
-        self.assertEqual(usd["outstanding"], 250)
+        self.assertEqual(usd["closing"], 250)
         self.assertEqual(issue.with_context(bin_size=False).pdf_file, b"JVBERi0xLjQgZml4dHVyZQ==")
         original_xlsx = issue.with_context(bin_size=False).xlsx_file
         self.assertTrue(original_xlsx)
@@ -639,8 +643,7 @@ class TestCustomerStatementOutput(TransactionCase):
             "correction_of_id": issue.id,
         })
         with patch.object(report_class, "_render_qweb_pdf", return_value=(b"%PDF-1.4 revised", "pdf")):
-            correction_action = correction_wizard.action_issue()
-        correction = issue.browse(correction_action["res_id"])
+            correction = correction_wizard._issue_statements()
         self.assertEqual(correction.correction_of_id, issue)
         self.assertNotEqual(correction.name, issue.name)
         self.assertEqual(issue.with_context(bin_size=False).xlsx_file, original_xlsx)

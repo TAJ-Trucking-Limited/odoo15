@@ -53,9 +53,8 @@
         </t>
     </template>
 
-    <template id="statement_body_currency">
-        <t t-set="position" t-value="doc['position']"/>
-        <t t-set="display" t-value="position['display']"/>
+    <template id="statement_header">
+        <!-- A table, not flexbox: wkhtmltopdf ignores flex, which dropped the right-hand alignment. -->
         <table class="taj-statement-header o_ignore_layout_styling" style="width: 100%; border: 0;">
             <tr>
                 <td style="vertical-align: top; border: 0;">
@@ -70,23 +69,76 @@
                         <t t-else="">Statement reference</t>
                         <strong t-out="doc['reference']"/>
                     </div>
-                    <div class="taj-statement-scope">
-                        <strong>Currency scope: <span t-out="doc['currency_scope']"/></strong>
+                    <div t-if="doc.get('currency_scope_code')" class="taj-statement-scope">
+                        <strong>Currency: <span t-out="doc['currency_scope_code']"/></strong>
                     </div>
                 </td>
             </tr>
         </table>
+    </template>
+
+    <!-- Document, Invoice Date, Due Date and the first shipment's cells of a transaction row. -->
+    <template id="statement_row_lead_cells">
+        <td>
+            <strong t-out="txn['reference']"/>
+            <div t-out="txn['label']"/>
+            <div t-if="txn['date'] != txn['invoice_date']">Posted <span t-out="txn['date']"/></div>
+        </td>
+        <td class="text-nowrap" t-out="txn['invoice_date']"/>
+        <td>
+            <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
+                <span t-if="component['maturity']" t-out="component['maturity']"/>
+                <span t-else="">&#160;</span>
+            </div>
+        </td>
+        <t t-call="taj_customer_statement.statement_shipment_cells">
+            <t t-set="shipment" t-value="txn['shipments'][0] if txn['shipments'] else {}"/>
+        </t>
+    </template>
+
+    <template id="statement_row_amount_cells">
+        <td class="text-end">
+            <div t-foreach="txn['components']" t-as="component">
+                <span t-if="component['debit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
+                <span t-else="">&#160;</span>
+            </div>
+        </td>
+        <td class="text-end">
+            <div t-foreach="txn['components']" t-as="component">
+                <span t-if="component['credit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
+                <span t-else="">&#160;</span>
+            </div>
+        </td>
+    </template>
+
+    <!-- Rows under a transaction: further shipments, then installment and settlement notes.
+         ``columns`` is the width of the transaction table. -->
+    <template id="statement_row_extra_rows">
+        <tr t-foreach="txn['shipments'][1:]" t-as="shipment">
+            <td colspan="3"/>
+            <t t-call="taj_customer_statement.statement_shipment_cells"/>
+            <td t-att-colspan="columns - 10"/>
+        </tr>
+        <tr t-if="txn['applications'] or txn['installment_notes']">
+            <td t-att-colspan="columns">
+                <div t-foreach="txn['installment_notes']" t-as="note" class="taj-statement-installments" t-out="note"/>
+                <t t-if="txn['applications']">
+                    <strong>Settlement:</strong>
+                    <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
+                </t>
+            </td>
+        </tr>
+    </template>
+
+    <template id="statement_body_currency">
+        <t t-set="columns" t-value="13"/>
+        <t t-set="position" t-value="doc['position']"/>
+        <t t-set="display" t-value="position['display']"/>
+        <t t-call="taj_customer_statement.statement_header"/>
         <p>
             <strong t-out="doc['customer_name']"/>
             | <span t-out="doc['period_start']"/> – <span t-out="doc['period_end']"/>
-            | <span t-out="doc['currency_scope_code']"/>
             <span t-if="doc.get('generated_on')"> | Generated <span t-out="doc['generated_on']"/></span>
-        </p>
-        <p class="taj-statement-scope-note" style="border: 1px solid #b58105; padding: 3pt 5pt;">
-            <strong>Single-currency statement.</strong>
-            Balances and totals cover <span t-out="doc['currency_scope_code']"/> only.
-            Amounts in other currencies are excluded and appear only as settlement context;
-            balances are never added across currencies.
         </p>
 
         <t t-set="cards" t-value="[
@@ -138,50 +190,11 @@
             </tbody>
             <tbody t-foreach="doc['rows']" t-as="txn">
                 <tr>
-                    <td>
-                        <strong t-out="txn['reference']"/>
-                        <div t-out="txn['label']"/>
-                        <div t-if="txn['date'] != txn['invoice_date']">Posted <span t-out="txn['date']"/></div>
-                    </td>
-                    <td class="text-nowrap" t-out="txn['invoice_date']"/>
-                    <td>
-                        <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
-                            <span t-if="component['maturity']" t-out="component['maturity']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                    </td>
-                    <t t-call="taj_customer_statement.statement_shipment_cells">
-                        <t t-set="shipment" t-value="txn['shipments'][0] if txn['shipments'] else {}"/>
-                    </t>
-                    <td class="text-end">
-                        <div t-foreach="txn['components']" t-as="component">
-                            <span t-if="component['debit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                    </td>
-                    <td class="text-end">
-                        <div t-foreach="txn['components']" t-as="component">
-                            <span t-if="component['credit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                    </td>
+                    <t t-call="taj_customer_statement.statement_row_lead_cells"/>
+                    <t t-call="taj_customer_statement.statement_row_amount_cells"/>
                     <td class="text-end text-nowrap" t-out="txn['balance_text']"/>
                 </tr>
-                <tr t-foreach="txn['shipments'][1:]" t-as="shipment">
-                    <td colspan="3"/>
-                    <t t-call="taj_customer_statement.statement_shipment_cells"/>
-                    <td colspan="3"/>
-                </tr>
-                <tr t-if="txn['applications'] or txn.get('excluded_note') or txn.get('installment_notes')">
-                    <td colspan="13">
-                        <div t-foreach="txn.get('installment_notes') or []" t-as="note" class="taj-statement-installments" t-out="note"/>
-                        <t t-if="txn['applications']">
-                            <strong>Settlement:</strong>
-                            <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
-                        </t>
-                        <div t-if="txn.get('excluded_note')" class="taj-statement-excluded" t-out="txn['excluded_note']"/>
-                    </td>
-                </tr>
+                <t t-call="taj_customer_statement.statement_row_extra_rows"/>
             </tbody>
             <tbody t-if="not doc['rows']">
                 <tr><td colspan="13">No transactions in this period.</td></tr>
@@ -193,47 +206,13 @@
                     <td class="text-end text-nowrap" t-out="display['credits']"/>
                     <td class="text-end text-nowrap" t-out="display['closing']"/>
                 </tr>
-                <tr t-if="doc.get('has_settlement_effect')">
-                    <td colspan="13">
-                        Opening <span t-out="display['opening']"/> + Debit <span t-out="display['debits']"/>
-                        − Credit <span t-out="display['credits']"/>
-                        + Settlement Effect <span t-out="display['allocation_effect']"/>
-                        = Balance <span t-out="display['closing']"/>
-                    </td>
-                </tr>
             </tbody>
         </table>
     </template>
 
     <template id="statement_body_unified">
-        <!-- A table, not flexbox: wkhtmltopdf ignores flex, which dropped the right-hand alignment. -->
-        <table class="taj-statement-header o_ignore_layout_styling" style="width: 100%; border: 0;">
-            <tr>
-                <td style="vertical-align: top; border: 0;">
-                    <img t-if="doc.get('logo_uri')" t-att-src="doc['logo_uri']"
-                         t-att-alt="doc['company_name']" style="max-height: 64px; max-width: 220px;"/>
-                    <h3 t-else="" t-out="doc['company_name']"/>
-                </td>
-                <td style="vertical-align: top; text-align: right; border: 0;">
-                    <h2>TAJ Customer Statement</h2>
-                    <div t-if="doc.get('reference')">
-                        <t t-if="doc.get('is_draft')">Draft reference</t>
-                        <t t-else="">Statement reference</t>
-                        <span t-out="doc['reference']"/>
-                    </div>
-                    <div t-if="doc.get('is_currency_filtered')" class="taj-statement-scope">
-                        <strong>Currency scope: <span t-out="doc['currency_scope']"/></strong>
-                    </div>
-                </td>
-            </tr>
-        </table>
-        <p t-if="doc.get('is_currency_filtered')" class="taj-statement-scope-note"
-           style="border: 1px solid #b58105; padding: 3pt 5pt;">
-            <strong>Single-currency statement.</strong>
-            Balances and totals cover <span t-out="doc['currency_scope_code']"/> only.
-            Amounts in other currencies are excluded and appear only as settlement context.
-            The All Currencies statement shows the complete position.
-        </p>
+        <t t-set="columns" t-value="14"/>
+        <t t-call="taj_customer_statement.statement_header"/>
         <p>
             <strong t-out="doc['customer_name']"/>
             <br/>
@@ -249,28 +228,22 @@
             <thead>
                 <tr>
                     <th>Currency</th>
-                    <th>Opening</th>
-                    <th>Outstanding</th>
-                    <th>Due Today</th>
-                    <th>Overdue</th>
-                    <th>Unapplied Credit</th>
-                    <th>Pending FX Clearing</th>
-                    <th>Net Balance Due</th>
+                    <th class="text-end">Opening</th>
+                    <th class="text-end">Total Debit</th>
+                    <th class="text-end">Total Credit</th>
+                    <th class="text-end">Settlement Effect</th>
+                    <th class="text-end">Total Balance Due</th>
+                    <th class="text-end">Total Overdue</th>
                 </tr>
             </thead>
             <tbody>
                 <tr t-foreach="doc['currency_positions']" t-as="position">
                     <td t-out="position['currency']"/>
-                    <td class="text-end" t-out="position['display']['opening']"/>
-                    <td class="text-end" t-out="position['display']['outstanding']"/>
-                    <td class="text-end" t-out="position['display']['due_today']"/>
-                    <td class="text-end" t-out="position['display']['gross_overdue']"/>
-                    <td class="text-end" t-out="position['display']['genuine_unapplied_credit']"/>
-                    <td class="text-end" t-out="position['display']['pending_fx_clearing']"/>
-                    <td class="text-end" t-out="position['display']['closing']"/>
+                    <td t-foreach="('opening', 'debits', 'credits', 'allocation_effect', 'closing', 'gross_overdue')"
+                        t-as="field" class="text-end" t-out="position['display'][field]"/>
                 </tr>
                 <tr t-if="not doc['currency_positions']">
-                    <td colspan="8">No balances for this period.</td>
+                    <td colspan="7">No balances for this period.</td>
                 </tr>
             </tbody>
         </table>
@@ -305,81 +278,21 @@
             </thead>
             <tbody t-foreach="doc['rows']" t-as="txn">
                 <tr>
-                    <td>
-                        <strong t-out="txn['reference']"/>
-                        <div t-out="txn['label']"/>
-                        <div t-if="txn['date'] != txn['invoice_date']">Posted <span t-out="txn['date']"/></div>
-                    </td>
-                    <td class="text-nowrap" t-out="txn['invoice_date']"/>
-                    <td>
-                        <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
-                            <span t-if="component['maturity']" t-out="component['maturity']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                    </td>
-                    <t t-call="taj_customer_statement.statement_shipment_cells">
-                        <t t-set="shipment" t-value="txn['shipments'][0] if txn['shipments'] else {}"/>
-                    </t>
+                    <t t-call="taj_customer_statement.statement_row_lead_cells"/>
                     <td class="text-nowrap"><div t-foreach="txn['components']" t-as="component" t-out="component['currency']"/></td>
-                    <td class="text-end">
-                        <div t-foreach="txn['components']" t-as="component">
-                            <span t-if="component['debit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                    </td>
-                    <td class="text-end">
-                        <div t-foreach="txn['components']" t-as="component">
-                            <span t-if="component['credit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                    </td>
+                    <t t-call="taj_customer_statement.statement_row_amount_cells"/>
                     <td class="text-end">
                         <div t-foreach="txn['running_positions']" t-as="position" class="text-nowrap">
                             <span t-out="position['currency']"/> <span t-out="position['amount_text']"/>
                         </div>
                     </td>
                 </tr>
-                <tr t-foreach="txn['shipments'][1:]" t-as="shipment">
-                    <td colspan="3"/>
-                    <t t-call="taj_customer_statement.statement_shipment_cells"/>
-                    <td colspan="4"/>
-                </tr>
-                <tr t-if="txn['applications'] or txn.get('excluded_note') or txn.get('installment_notes')">
-                    <td colspan="14">
-                        <div t-foreach="txn.get('installment_notes') or []" t-as="note" class="taj-statement-installments" t-out="note"/>
-                        <t t-if="txn['applications']">
-                            <strong>Settlement:</strong>
-                            <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
-                        </t>
-                        <div t-if="txn.get('excluded_note')" class="taj-statement-excluded" t-out="txn['excluded_note']"/>
-                    </td>
-                </tr>
+                <t t-call="taj_customer_statement.statement_row_extra_rows"/>
             </tbody>
             <tbody t-if="not doc['rows']">
                 <tr><td colspan="14">No transactions in this period.</td></tr>
             </tbody>
         </table>
-
-        <div t-if="doc['currency_positions']" class="taj-statement-totals">
-            <h3>Totals by Currency</h3>
-            <table class="table table-sm table-bordered">
-                <thead>
-                    <tr>
-                        <th>Currency</th><th>Total Debit</th><th>Total Credit</th>
-                        <th>Settlement Effect</th><th>Net Balance Due</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr t-foreach="doc['currency_positions']" t-as="position">
-                        <td t-out="position['currency']"/>
-                        <td class="text-end" t-out="position['display']['debits']"/>
-                        <td class="text-end" t-out="position['display']['credits']"/>
-                        <td class="text-end" t-out="position['display']['allocation_effect']"/>
-                        <td class="text-end" t-out="position['display']['closing']"/>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
     </template>
 
     <template id="statement_shipment_cells">
@@ -390,23 +303,5 @@
         <td t-out="shipment.get('truck', '')"/>
         <td t-out="shipment.get('container_number', '')"/>
         <td t-out="shipment.get('consignee', '')"/>
-    </template>
-
-    <template id="book_control">
-        <h3>Internal Partner Ledger Control</h3>
-        <table class="table table-sm table-bordered">
-            <thead>
-                <tr><th>Company Currency</th><th>Opening</th><th>Total Debit</th><th>Total Credit</th><th>Closing</th></tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td t-out="currency"/>
-                    <td t-out="amounts['opening']"/>
-                    <td t-out="amounts['debits']"/>
-                    <td t-out="amounts['credits']"/>
-                    <td t-out="amounts['closing']"/>
-                </tr>
-            </tbody>
-        </table>
     </template>
 </odoo>
