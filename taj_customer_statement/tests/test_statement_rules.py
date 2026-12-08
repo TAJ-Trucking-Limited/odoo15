@@ -15,7 +15,7 @@ from odoo.tests.common import new_test_user
 from odoo.tools import mute_logger
 
 from odoo.addons.taj_customer_statement.models.statement_schedule import (
-    add_months, next_slot, previous_slot, slot_local_date, slot_on, statement_period,
+    next_slot, slot_on, statement_period, to_local_date,
 )
 
 from . import test_statement_delivery as delivery_tests
@@ -83,7 +83,6 @@ class TestStatementScheduleMaths(TransactionCase):
         self.assertEqual(
             statement_period("last_1_year", date(2028, 2, 29)), (date(2027, 2, 28), date(2028, 2, 28)),
         )
-        self.assertEqual(add_months(date(2026, 1, 31), 1), date(2026, 2, 28))
 
     def test_lifetime_runs_from_the_earliest_posting_through_the_preceding_day(self):
         self.assertEqual(
@@ -95,12 +94,12 @@ class TestStatementScheduleMaths(TransactionCase):
 
     def test_monthly_day_31_runs_on_the_last_day_of_february(self):
         config = schedule(month_day="31")
-        self.assertEqual(slot_local_date(next_slot(config, datetime(2027, 2, 1)), config), date(2027, 2, 28))
-        self.assertEqual(slot_local_date(next_slot(config, datetime(2028, 2, 1)), config), date(2028, 2, 29))
-        self.assertEqual(slot_local_date(next_slot(config, datetime(2026, 4, 1)), config), date(2026, 4, 30))
-        self.assertEqual(slot_local_date(next_slot(config, datetime(2026, 5, 1)), config), date(2026, 5, 31))
+        self.assertEqual(to_local_date(next_slot(config, datetime(2027, 2, 1)), config), date(2027, 2, 28))
+        self.assertEqual(to_local_date(next_slot(config, datetime(2028, 2, 1)), config), date(2028, 2, 29))
+        self.assertEqual(to_local_date(next_slot(config, datetime(2026, 4, 1)), config), date(2026, 4, 30))
+        self.assertEqual(to_local_date(next_slot(config, datetime(2026, 5, 1)), config), date(2026, 5, 31))
         last = schedule(month_day="last")
-        self.assertEqual(slot_local_date(next_slot(last, datetime(2027, 2, 1)), last), date(2027, 2, 28))
+        self.assertEqual(to_local_date(next_slot(last, datetime(2027, 2, 1)), last), date(2027, 2, 28))
         self.assertIsNone(slot_on(date(2027, 2, 27), config))
         self.assertEqual(slot_on(date(2027, 2, 28), config), datetime(2027, 2, 28, 5, 0))
 
@@ -110,18 +109,16 @@ class TestStatementScheduleMaths(TransactionCase):
         self.assertEqual(next_slot(weekly, datetime(2026, 5, 1, 12, 0)), datetime(2026, 5, 4, 5, 0))
         daily = schedule(frequency="daily")
         self.assertEqual(next_slot(daily, datetime(2026, 5, 1, 4, 59)), datetime(2026, 5, 1, 5, 0))
-        # A slot is strictly after the given moment; the moment itself is the previous slot.
+        # A slot is strictly after the given moment.
         self.assertEqual(next_slot(daily, datetime(2026, 5, 1, 5, 0)), datetime(2026, 5, 2, 5, 0))
-        self.assertEqual(previous_slot(daily, datetime(2026, 5, 1, 5, 0)), datetime(2026, 5, 1, 5, 0))
-        self.assertEqual(previous_slot(daily, datetime(2026, 5, 1, 4, 59)), datetime(2026, 4, 30, 5, 0))
 
     def test_next_run_across_a_timezone_boundary(self):
         # 00:30 EAT on the 1st is still the 30th in UTC. The slot belongs to the local date.
         config = schedule(send_time=0.5)
         slot = next_slot(config, datetime(2026, 4, 30, 20, 0))
         self.assertEqual(slot, datetime(2026, 4, 30, 21, 30))
-        self.assertEqual(slot_local_date(slot, config), date(2026, 5, 1))
-        self.assertEqual(statement_period("previous_month", slot_local_date(slot, config)), (
+        self.assertEqual(to_local_date(slot, config), date(2026, 5, 1))
+        self.assertEqual(statement_period("previous_month", to_local_date(slot, config)), (
             date(2026, 4, 1), date(2026, 4, 30),
         ))
         # After that slot the next one is a month later.
@@ -130,7 +127,7 @@ class TestStatementScheduleMaths(TransactionCase):
         west = schedule(send_time=23.5, tz="America/New_York")
         slot = next_slot(west, datetime(2026, 5, 1, 0, 0))
         self.assertEqual(slot, datetime(2026, 5, 2, 3, 30))
-        self.assertEqual(slot_local_date(slot, west), date(2026, 5, 1))
+        self.assertEqual(to_local_date(slot, west), date(2026, 5, 1))
 
     def test_daily_slots_follow_daylight_saving_time(self):
         config = schedule(frequency="daily", tz="America/New_York")
@@ -189,7 +186,7 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(settings.statement_mode, "per_currency")
         # v1.1 §6 default: send even with no activity if a balance remains.
         self.assertTrue(settings.skip_zero_balance)
-        self.assertFalse(settings.skip_no_activity or settings.min_balance_enabled)
+        self.assertFalse(settings.skip_no_activity or settings.min_balance_amount)
         self.assertIn("{customer}", settings.mail_subject)
         self.assertIn("{balance}", settings.mail_body)
 
@@ -225,7 +222,7 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
             "excluded_partner_ids": [Command.set(self.other.ids)],
             "period_preset": "last_30", "period_days": 45, "frequency": "weekly", "weekday": "3",
             "month_day": "last", "send_time": 6.5, "tz": "Europe/London",
-            "skip_zero_balance": False, "skip_no_activity": True, "min_balance_enabled": True,
+            "skip_zero_balance": False, "skip_no_activity": True,
             "min_balance_amount": 100.0, "report_format": "both", "mail_subject": "Subject {customer}",
             "mail_body": "Body {balance}", "email_from": "audit@taj.example", "statement_mode": "per_currency",
         }
@@ -243,8 +240,8 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(self._rule(), rule)
         with mute_logger("odoo.sql_db"), self.assertRaises(psycopg2.IntegrityError), self.env.cr.savepoint():
             self.rules.create({"company_id": self.company.id, "partner_id": self.customer.id})
-        # A contact is stored as its commercial customer, so it cannot add a second rule.
-        with mute_logger("odoo.sql_db"), self.assertRaises(psycopg2.IntegrityError), self.env.cr.savepoint():
+        # A rule belongs to the commercial customer, never to one of its contacts.
+        with self.assertRaises(ValidationError):
             self.rules.create({"company_id": self.company.id, "partner_id": self.billing.id})
         self.assertEqual(self.rules._get_or_create_for_partner(self.billing, self.company), rule)
         self.assertEqual(rule.partner_id, self.customer)
@@ -252,14 +249,6 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         other_company = self.env["res.company"].create({"name": "Second rule company"})
         second = self.rules.create({"company_id": other_company.id, "partner_id": self.customer.id})
         self.assertNotEqual(second, rule)
-
-    def test_new_custom_rule_starts_as_a_copy_of_the_system_default(self):
-        self._settings().write({"period_preset": "last_30", "frequency": "weekly", "report_format": "both"})
-        rule = self._rule(self.other)
-        self.assertEqual(rule.mode, "inherit")
-        self.assertEqual((rule.period_preset, rule.frequency, rule.report_format), ("last_30", "weekly", "both"))
-        self._settings().period_preset = "previous_week"
-        self.assertEqual(rule.period_preset, "last_30")
 
     def test_rule_changes_are_tracked_in_the_rule_chatter(self):
         admin = new_test_user(
@@ -273,9 +262,9 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         changes = {
             "mode": "custom", "paused": True, "period_preset": "last_7", "period_days": 12,
             "frequency": "daily", "weekday": "2", "month_day": "15", "send_time": 7.25, "tz": "Europe/London",
-            "skip_zero_balance": False, "skip_no_activity": True, "min_balance_enabled": True,
+            "skip_zero_balance": False, "skip_no_activity": True,
             "min_balance_amount": 50.0, "report_format": "xlsx", "mail_subject": "S {customer}",
-            "mail_body": "B {period}", "statement_mode": "per_currency",
+            "mail_body": "B {period}", "statement_mode": "unified",
             "to_partner_id": self.billing.id, "cc_partner_ids": [Command.set(self.cc_contact.ids)],
         }
         rule.with_user(admin).write(changes)
@@ -283,11 +272,6 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         messages = rule.message_ids - before
         self.assertEqual(messages.author_id, admin.partner_id)
         self.assertEqual(sorted(messages.tracking_value_ids.field_id.mapped("name")), sorted(changes))
-        # Archiving is tracked too.
-        before = rule.message_ids
-        rule.with_user(admin).active = False
-        self.env.cr.precommit.run()
-        self.assertEqual((rule.message_ids - before).tracking_value_ids.field_id.name, "active")
 
     def test_status_and_next_run_follow_the_rule(self):
         rule = self._rule()
@@ -301,8 +285,6 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual((rule.status, rule.next_run_at), ("paused", False))
         rule.write({"paused": False, "mode": "disabled"})
         self.assertEqual((rule.status, rule.next_run_at), ("disabled", False))
-        rule.write({"mode": "custom", "active": False})
-        self.assertEqual((rule.status, rule.next_run_at), ("archived", False))
 
     def test_revert_to_inherit(self):
         rule = self._rule(mode="custom", paused=True, period_preset="last_7")
@@ -310,7 +292,7 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         with self.assertRaises(AccessError):
             rule.with_user(outsider).action_revert_to_inherit()
         rule.with_user(self.accountant).action_revert_to_inherit()
-        self.assertEqual((rule.mode, rule.paused, rule.active, rule.status), ("inherit", False, True, "inherit"))
+        self.assertEqual((rule.mode, rule.paused, rule.status), ("inherit", False, "inherit"))
         self.assertFalse(rule.next_run_at)
         # The custom values stay on the record, and the revert is in the audit trail.
         self.assertEqual(rule.period_preset, "last_7")
@@ -401,11 +383,6 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(self._effective()["code"], "paused")
         self.assertEqual(self._rule().status, "paused")
 
-    def test_priority_archived_rule_does_not_send_and_does_not_fall_back(self):
-        self._settings().enabled = True
-        self._rule(mode="custom", active=False)
-        self.assertEqual(self._effective()["code"], "archived")
-
     def test_priority_emergency_stop_suspends_every_case(self):
         settings = self._settings()
         settings.write({"enabled": True, "emergency_stop": True})
@@ -416,16 +393,6 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(self._effective()["code"], "emergency_stop")
         settings.emergency_stop = False
         self.assertEqual(self._effective()["source"], "custom")
-
-    def test_effective_result_is_shown_on_the_rule(self):
-        rule = self._rule()
-        self.assertEqual(rule.effective_source, "none")
-        self.assertIn("off", rule.effective_reason)
-        self._settings().enabled = True
-        rule.invalidate_recordset(["effective_source", "effective_reason"])
-        self.assertEqual(rule.effective_source, "system")
-        rule.mode = "custom"
-        self.assertEqual(rule.effective_source, "custom")
 
     # ------------------------------------------------------------------
     # Statement mode, recipients
@@ -622,7 +589,5 @@ class TestCustomerStatementRules(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(
             self.env.ref("taj_customer_statement.menu_customer_statement").parent_id, root,
         )
-        server_action = self.env.ref("taj_customer_statement.action_statement_rule_revert")
-        self.assertEqual(server_action.binding_model_id.model, "taj.statement.rule")
         for view in ("list", "form", "search"):
             self.assertTrue(self.rules.get_view(view_type=view)["arch"])

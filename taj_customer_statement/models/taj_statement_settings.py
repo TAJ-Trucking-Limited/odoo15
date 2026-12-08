@@ -19,6 +19,7 @@ class TajStatementSettings(models.Model):
     _name = "taj.statement.settings"
     _description = "Customer Statement Settings"
     _inherit = ["taj.statement.schedule", "mail.thread"]
+    _rec_name = "company_id"
     _check_company_auto = True
 
     company_id = fields.Many2one(
@@ -53,22 +54,10 @@ class TajStatementSettings(models.Model):
         string="Sender", tracking=True,
         help="One email address used as the sender for manual and automatic Customer Statements.",
     )
-    next_run_at = fields.Datetime(string="Next Default Run", compute="_compute_next_run_at")
 
     _unique_company = models.Constraint(
         "UNIQUE(company_id)", "There is already a Customer Statement Settings record for this company.",
     )
-
-    @api.depends("company_id")
-    def _compute_display_name(self):
-        for settings in self:
-            settings.display_name = _("Statement Settings - %s", settings.company_id.name or "")
-
-    @api.depends("frequency", "weekday", "month_day", "send_time", "tz")
-    def _compute_next_run_at(self):
-        now = fields.Datetime.now()
-        for settings in self:
-            settings.next_run_at = settings._next_run_after(now) if settings.frequency else False
 
     def write(self, vals):
         result = super().write(vals)
@@ -112,13 +101,3 @@ class TajStatementSettings(models.Model):
             "view_mode": "form",
             "target": "current",
         }
-
-    def _ineligible_code(self, partner):
-        """Why the default schedule skips this customer: ``excluded``, ``not_included`` or False."""
-        self.ensure_one()
-        customer = partner.commercial_partner_id
-        if customer in self.excluded_partner_ids.commercial_partner_id:
-            return "excluded"
-        if self.customer_scope == "included" and customer not in self.included_partner_ids.commercial_partner_id:
-            return "not_included"
-        return False

@@ -55,7 +55,7 @@ class ResPartner(models.Model):
         """
         company = company or self.env.company
         rule = self.env["taj.statement.rule"]._find_rule(self[:1], company).sudo() if self else False
-        if rule and rule.active and rule.mode == "custom":
+        if rule and rule.mode == "custom":
             return rule.sudo().statement_mode
         return self.env["taj.statement.settings"]._get_for_company(company).sudo().statement_mode
 

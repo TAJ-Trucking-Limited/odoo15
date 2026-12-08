@@ -9,8 +9,10 @@ carry. A custom rule replaces the whole default configuration.
 """
 import re
 from calendar import monthrange
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
+
+from dateutil.relativedelta import relativedelta
 
 from odoo import _, api, fields, models
 from odoo.addons.base.models.res_partner import _tz_get
@@ -68,7 +70,7 @@ SCHEDULE_FIELDS = (
 )
 CONFIG_FIELDS = SCHEDULE_FIELDS + (
     "period_preset", "period_days", "skip_zero_balance", "skip_no_activity",
-    "min_balance_enabled", "min_balance_amount", "report_format",
+    "min_balance_amount", "report_format",
     "mail_subject", "mail_body", "statement_mode",
 )
 
@@ -80,13 +82,6 @@ CONFIG_FIELDS = SCHEDULE_FIELDS + (
 def render_mail_text(text, values):
     """Replace the documented ``{placeholders}`` in ``text`` with ``values``; leave the rest as it is."""
     return _PLACEHOLDER.sub(lambda match: str(values.get(match.group(1), "")), text or "")
-
-
-def add_months(day, months):
-    """Move a date by whole calendar months, clamping a day the target month lacks."""
-    year, month = divmod(day.year * 12 + day.month - 1 + months, 12)
-    month += 1
-    return date(year, month, min(day.day, monthrange(year, month)[1]))
 
 
 def statement_period(preset, scheduled_date, days=None, lifetime_start=None):
@@ -114,9 +109,9 @@ def statement_period(preset, scheduled_date, days=None, lifetime_start=None):
     if preset == "year_to_date":
         return scheduled_date.replace(month=1, day=1), scheduled_date
     if preset == "last_6_months":
-        return add_months(scheduled_date, -6), yesterday
+        return scheduled_date - relativedelta(months=6), yesterday
     if preset == "last_1_year":
-        return add_months(scheduled_date, -12), yesterday
+        return scheduled_date - relativedelta(months=12), yesterday
     if preset == "lifetime":
         return min(lifetime_start or yesterday, yesterday), yesterday
     raise ValueError(f"Unknown statement period preset {preset!r}.")
@@ -143,34 +138,20 @@ def slot_on(local_date, config):
     return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _local_date(moment, config):
+def to_local_date(moment, config):
+    """The local date of a UTC moment; a slot's periods are measured from its local date."""
     tz = ZoneInfo(config["tz"] or DEFAULT_STATEMENT_TZ)
     return moment.replace(tzinfo=timezone.utc).astimezone(tz).date()
 
 
 def next_slot(config, after):
     """First slot (naive UTC) strictly after ``after`` (naive UTC)."""
-    start = _local_date(after, config)
+    start = to_local_date(after, config)
     for offset in range(-1, 70):
         slot = slot_on(start + timedelta(days=offset), config)
         if slot and slot > after:
             return slot
     return None
-
-
-def previous_slot(config, at):
-    """Latest slot (naive UTC) at or before ``at`` (naive UTC)."""
-    start = _local_date(at, config)
-    for offset in range(1, -70, -1):
-        slot = slot_on(start + timedelta(days=offset), config)
-        if slot and slot <= at:
-            return slot
-    return None
-
-
-def slot_local_date(slot, config):
-    """The scheduled local date of a UTC slot; periods are measured from it."""
-    return _local_date(slot, config)
 
 
 # ----------------------------------------------------------------------
@@ -206,10 +187,10 @@ class TajStatementSchedule(models.AbstractModel):
         string="Skip No Activity", tracking=True,
         help="Do not send a currency with no movement in the period.",
     )
-    min_balance_enabled = fields.Boolean(string="Minimum Balance Condition", tracking=True)
     min_balance_amount = fields.Float(
         string="Minimum Positive Balance", digits=(16, 2), tracking=True,
-        help="Send only when the closing balance of a currency is at least this amount.",
+        help="Send a currency only when its closing balance is positive and at least this amount. "
+             "0 means no minimum.",
     )
     report_format = fields.Selection(
         REPORT_FORMATS, string="Format", required=True, default="pdf", tracking=True,
@@ -227,24 +208,11 @@ class TajStatementSchedule(models.AbstractModel):
         help="One statement per currency gives each currency its own statement, reference and files "
              "and never adds currencies together. Unified keeps one statement that lists every currency.",
     )
-    schedule_label = fields.Char(string="Schedule", compute="_compute_schedule_label")
 
     def _schedule_config(self):
         """The configuration as a plain dict."""
         self.ensure_one()
         return {name: self[name] for name in CONFIG_FIELDS}
-
-    @api.depends("frequency", "weekday", "month_day", "send_time", "tz")
-    def _compute_schedule_label(self):
-        weekdays = dict(WEEKDAYS)
-        for record in self:
-            if record.frequency == "weekly":
-                label = _("Weekly on %s", weekdays.get(record.weekday, ""))
-            elif record.frequency == "monthly":
-                label = _("Monthly, last day") if record.month_day == "last" else _("Monthly, day %s", record.month_day)
-            else:
-                label = _("Daily")
-            record.schedule_label = label
 
     @api.constrains("period_preset", "period_days", "send_time", "min_balance_amount")
     def _check_schedule_values(self):
@@ -253,10 +221,5 @@ class TajStatementSchedule(models.AbstractModel):
                 raise ValidationError(_("A custom period needs at least one day."))
             if not 0 <= record.send_time < 24:
                 raise ValidationError(_("The send time must be between 00:00 and 23:59."))
-            if record.min_balance_enabled and record.min_balance_amount < 0:
+            if record.min_balance_amount < 0:
                 raise ValidationError(_("The minimum balance cannot be negative."))
-
-    def _next_run_after(self, after):
-        """Next slot of this configuration strictly after ``after`` (naive UTC)."""
-        self.ensure_one()
-        return next_slot(self._schedule_config(), after)

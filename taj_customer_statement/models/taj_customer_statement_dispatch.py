@@ -20,7 +20,7 @@ import psycopg2
 from odoo import Command, _, api, fields, models
 from odoo.exceptions import UserError
 
-from .statement_schedule import next_slot, slot_local_date, statement_period
+from .statement_schedule import next_slot, statement_period, to_local_date
 from .taj_customer_statement_delivery import MAX_RETRIES
 
 _logger = logging.getLogger(__name__)
@@ -130,7 +130,7 @@ class TajCustomerStatementDispatch(models.Model):
         ]
         if self.sudo().search_count(slot_key, limit=1):
             return self.browse()
-        scheduled_date = slot_local_date(slot, config)
+        scheduled_date = to_local_date(slot, config)
         lifetime_start = (
             partner._taj_statement_lifetime_start(company, scheduled_date - timedelta(days=1))
             if config["period_preset"] == "lifetime" else False
@@ -296,7 +296,7 @@ class TajCustomerStatementDispatch(models.Model):
             for position in positions
         ):
             failed.append(_("%s has no activity in the period", label))
-        if config["min_balance_enabled"] and not any(
+        if config["min_balance_amount"] > 0 and not any(
             position["closing"] > 0 and position["closing"] >= config["min_balance_amount"]
             for position in positions
         ):
