@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="mail_template_customer_statement" model="mail.template">
+            <field name="name">Customer Statement</field>
+            <field name="model_id" ref="model_taj_customer_statement_delivery"/>
+            <field name="subject">{{ object.company_id.name }} Customer Statement {{ object.issue_id.name }}</field>
+            <field name="auto_delete" eval="False"/>
+            <field name="body_html" type="html">
+<div style="margin: 0px; padding: 0px; font-size: 13px;">
+    <p>Dear <t t-out="object.partner_id.name or ''">Customer</t>,</p>
+    <p>
+        Please find attached Customer Statement
+        <strong t-out="object.issue_id.name or ''">CS/2026/000001</strong>
+        for <t t-out="object.period_start or ''">2026-11-01</t> to <t t-out="object.period_end or ''">2026-11-30</t>.
+    </p>
+    <p t-if="object.issue_id.currency_id">
+        This statement covers <strong t-out="object.issue_id.currency_scope or ''">USD only</strong>.
+        Amounts in other currencies are not included in its balances.
+    </p>
+    <table t-if="object.currency_summary" style="border-collapse: collapse; margin: 8px 0;">
+        <tr>
+            <th style="text-align: left; padding: 2px 12px 2px 0;">Currency</th>
+            <th style="text-align: right; padding: 2px 12px;">Net Balance Due</th>
+            <th style="text-align: right; padding: 2px 0 2px 12px;">Overdue</th>
+        </tr>
+        <tr t-foreach="object.currency_summary" t-as="line">
+            <td style="padding: 2px 12px 2px 0;" t-out="line['currency']">USD</td>
+            <td style="text-align: right; padding: 2px 12px;" t-out="line['closing']">250.00</td>
+            <td style="text-align: right; padding: 2px 0 2px 12px;" t-out="line['overdue']">0.00</td>
+        </tr>
+    </table>
+    <p>Please contact us if you have any questions about this statement.</p>
+    <p>Kind regards,<br/><t t-out="object.company_id.name or ''">TAJ</t></p>
+</div>
+            </field>
+        </record>
+    </data>
+
+    <record id="ir_cron_customer_statement_delivery" model="ir.cron">
+        <field name="name">Customer Statement: Monthly Delivery</field>
+        <field name="model_id" ref="model_taj_customer_statement_delivery"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_send_scheduled()</field>
+        <field name="user_id" ref="base.user_root"/>
+        <field name="interval_number">1</field>
+        <field name="interval_type">hours</field>
+    </record>
+</odoo>

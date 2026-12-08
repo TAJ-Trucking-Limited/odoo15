@@ -30,10 +30,13 @@ class TajCustomerStatementPresentation(models.AbstractModel):
     _description = "TAJ Customer Statement Presentation"
 
     @api.model
-    def _present(self, statement, company_name="", customer_name="", shipment_by_move=None):
+    def _present(self, statement, company_name="", customer_name="", shipment_by_move=None, currency_id=False):
+        currency = self.env["res.currency"].browse(currency_id) if currency_id else None
+        if currency:
+            statement = self._scope_to_currency(statement, currency.id)
         documents = self._collect_documents(statement, include_shipments=shipment_by_move is None)
         rows = [
-            self._present_row(txn, documents.get(txn["move_id"], {}), shipment_by_move)
+            self._present_row(txn, documents.get(txn["move_id"], {}), shipment_by_move, currency)
             for txn in statement.get("transactions", [])
         ]
         return {
@@ -41,6 +44,7 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             "customer_name": customer_name or "",
             "period_start": statement.get("period_start"),
             "period_end": statement.get("period_end"),
+            **self.currency_scope_values(currency),
             "currency_positions": [
                 {**position, "display": {
                     field: self._amount_text(position[field], position["currency_id"])
@@ -49,6 +53,56 @@ class TajCustomerStatementPresentation(models.AbstractModel):
                 for position in statement.get("currency_positions", [])
             ],
             "rows": rows,
+        }
+
+    @api.model
+    def currency_scope_values(self, currency=None):
+        """Label a statement's currency scope. All Currencies is the unified statement."""
+        return {
+            "currency_scope_id": currency.id if currency else False,
+            "currency_scope_code": currency.name if currency else "",
+            "currency_scope": f"{currency.name} only" if currency else "All Currencies",
+            "is_currency_filtered": bool(currency),
+        }
+
+    @api.model
+    def _scope_to_currency(self, statement, currency_id):
+        """Narrow a complete dataset to one currency for presentation only.
+
+        Balances were already calculated by the service on the full authorized
+        dataset, so positions are kept as calculated. A posted document stays a
+        single row when it carries an amount in the selected currency or an
+        allocation that settles or applies the selected currency. Its amounts in
+        other currencies move to ``excluded_items`` and never reach totals.
+        """
+        transactions = []
+        for txn in statement.get("transactions", []):
+            items = [item for item in txn.get("items", []) if item["currency_id"] == currency_id]
+            allocations = [
+                allocation for allocation in txn.get("allocations", [])
+                if currency_id in (allocation["debit_currency_id"], allocation["credit_currency_id"])
+            ]
+            if not items and not allocations:
+                continue
+            transactions.append({
+                **txn,
+                "items": items,
+                "excluded_items": [
+                    item for item in txn.get("items", []) if item["currency_id"] != currency_id
+                ],
+                "allocations": allocations,
+                "running_positions": [
+                    position for position in txn.get("running_positions", [])
+                    if position["currency_id"] == currency_id
+                ],
+            })
+        return {
+            **statement,
+            "currency_positions": [
+                position for position in statement.get("currency_positions", [])
+                if position["currency_id"] == currency_id
+            ],
+            "transactions": transactions,
         }
 
     @api.model
@@ -62,26 +116,65 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             return "Exchange Adjustment"
         if kind in ("payment", "bank_receipt"):
             return "Receipt"
-        amounts = [item["amount"] for item in txn.get("items", []) if item["amount"]]
+        # Label from the whole posted document, including amounts a currency filter hid.
+        amounts = [
+            item["amount"] for item in txn.get("items", []) + txn.get("excluded_items", [])
+            if item["amount"]
+        ]
         if amounts and all(amount < 0 for amount in amounts):
             return "Receipt"
         return "Journal Entry"
 
     @api.model
-    def _present_row(self, txn, document, shipment_by_move):
-        components = [
-            {
-                "currency": item.get("currency") or "",
-                "currency_id": item["currency_id"],
-                "amount": item.get("amount", 0.0),
-                "amount_text": self._amount_text(item["amount"], item["currency_id"]),
-                "debit": max(item["amount"], 0),
-                "credit": max(-item["amount"], 0),
-                "absolute_amount_text": self._amount_text(abs(item["amount"]), item["currency_id"]),
-                "maturity": (item.get("maturity") or "") if txn["kind"] == "out_invoice" else "",
-            }
-            for item in txn.get("items", [])
-        ]
+    def _merge_components(self, txn):
+        """One component per currency for a document row.
+
+        Payment-term installments are separate journal items in the dataset. The
+        customer sees them as one amount per currency with the earliest due date
+        and a note that lists each installment. Different currencies stay apart,
+        and so do debit and credit items: netting them would make the row's Debit
+        and Credit disagree with the per-currency totals.
+        This only changes the display; the service already calculated every total,
+        running balance and aging bucket from the individual items.
+        """
+        by_currency = {}
+        for item in txn.get("items", []):
+            key = (item["currency_id"], item.get("amount", 0.0) >= 0)
+            by_currency.setdefault(key, []).append(item)
+        is_invoice = txn["kind"] == "out_invoice"
+        components = []
+        for (currency_id, _is_debit), items in by_currency.items():
+            currency = self.env["res.currency"].browse(currency_id)
+            amount = currency.round(sum(item.get("amount", 0.0) for item in items))
+            dated = sorted(item["maturity"] for item in items if item.get("maturity")) if is_invoice else []
+            note = ""
+            if is_invoice and len(items) > 1:
+                ordered = sorted(items, key=lambda item: (not item.get("maturity"), item.get("maturity") or ""))
+                note = f"{len(items)} installments: " + "; ".join(
+                    " ".join(filter(None, (
+                        item.get("maturity"),
+                        item.get("currency") or "",
+                        self._amount_text(item["amount"], currency_id),
+                    )))
+                    for item in ordered
+                )
+            components.append({
+                "currency": items[0].get("currency") or "",
+                "currency_id": currency_id,
+                "amount": amount,
+                "amount_text": self._amount_text(amount, currency_id),
+                "debit": max(amount, 0),
+                "credit": max(-amount, 0),
+                "absolute_amount_text": self._amount_text(abs(amount), currency_id),
+                "maturity": dated[0] if dated else "",
+                "installment_count": len(items),
+                "installment_note": note,
+            })
+        return components
+
+    @api.model
+    def _present_row(self, txn, document, shipment_by_move, scope_currency=None):
+        components = self._merge_components(txn)
         applications = [
             self._present_application(txn, allocation)
             for allocation in txn.get("allocations", [])
@@ -94,13 +187,27 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             document.get("invoice_date") if txn["kind"] in ("out_invoice", "out_refund")
             else txn.get("date")
         )
+        excluded = [
+            f"{item.get('currency') or ''} "
+            f"{self._amount_text(abs(item['amount']), item['currency_id'])} "
+            f"{'debit' if item['amount'] > 0 else 'credit'}"
+            for item in txn.get("excluded_items", [])
+        ]
+        excluded_note = (
+            f"Posted amount not included in {scope_currency.name} totals: {', '.join(excluded)}"
+            if excluded and scope_currency else ""
+        )
         return {
             "date": txn.get("date") or "",
             "invoice_date": invoice_date or "",
+            "excluded_note": excluded_note,
             "move_id": txn.get("move_id"),
             "reference": txn.get("reference") or "",
             "label": self.transaction_label(txn),
             "components": components,
+            "installment_notes": [
+                component["installment_note"] for component in components if component["installment_note"]
+            ],
             "applications": applications,
             "running_positions": [
                 {**position, "amount_text": self._amount_text(position["amount"], position["currency_id"])}

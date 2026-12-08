@@ -146,10 +146,56 @@ class TestCustomerStatement(TransactionCase):
         self.assertEqual(position["USD"]["genuine_unapplied_credit"], 100)
         self.assertEqual(position["USD"]["outstanding"], 500)
 
+    def test_readonly_accountant_needs_the_customer_statement_group(self):
+        readonly = new_test_user(
+            self.env, login="taj-readonly-accountant", groups="account.group_account_readonly",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set(self.company.ids)],
+        )
+        with self.assertRaisesRegex(AccessError, "Customer Statement access"):
+            self.service.with_user(readonly).generate(
+                self.company.id, self.customer.id, "2026-04-01", "2026-04-30",
+            )
+        statement_user = new_test_user(
+            self.env, login="taj-statement-user", groups="taj_customer_statement.group_customer_statement",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set(self.company.ids)],
+        )
+        self.assertTrue(self.service.with_user(statement_user).generate(
+            self.company.id, self.customer.id, "2026-04-01", "2026-04-30",
+        )["can_issue"])
+        manager = new_test_user(
+            self.env, login="taj-account-manager", groups="account.group_account_manager",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set(self.company.ids)],
+        )
+        self.assertTrue(self.service.with_user(manager).generate(
+            self.company.id, self.customer.id, "2026-04-01", "2026-04-30",
+        )["can_issue"])
+
+    def test_in_period_invoice_with_two_installments_is_one_row_with_one_total(self):
+        invoice = self._post(date(2026, 4, 10), self.usd, [
+            (1_250_000, 500, date(2026, 4, 20)),
+            (1_250_000, 500, date(2026, 5, 20)),
+        ])
+        statement = self._generate()
+        self.assertEqual(len(invoice), 2)
+        self.assertEqual([row["move_id"] for row in statement["transactions"]], invoice.move_id.ids)
+        row = statement["transactions"][0]
+        self.assertEqual(sorted(item["maturity"] for item in row["items"]), ["2026-04-20", "2026-05-20"])
+        usd = self._positions(statement)["USD"]
+        self.assertEqual(usd["debits"], 1000)
+        self.assertEqual(usd["outstanding"], 1000)
+        self.assertEqual(usd["gross_overdue"], 500)
+        self.assertEqual(usd["due_today"], 0)
+        self.assertEqual(statement["book_control"]["debits"], 2_500_000)
+        self.assertEqual(row["running_positions"], [{"currency_id": self.usd.id, "currency": "USD", "amount": 1000}])
+
     def test_unauthorized_company_and_user_are_rejected(self):
         other_company = self.env.ref("base.main_company")
         outsider = new_test_user(
-            self.env, login="taj-outside-accounting", groups="account.group_account_readonly",
+            self.env, login="taj-outside-accounting",
+            groups="account.group_account_readonly,taj_customer_statement.group_customer_statement",
             context={"no_reset_password": True},
             company_id=other_company.id, company_ids=[Command.set(other_company.ids)],
         )
@@ -168,7 +214,8 @@ class TestCustomerStatement(TransactionCase):
             )
 
         accountant = new_test_user(
-            self.env, login="taj-accounting", groups="account.group_account_readonly",
+            self.env, login="taj-accounting",
+            groups="account.group_account_readonly,taj_customer_statement.group_customer_statement",
             context={"no_reset_password": True},
             company_id=self.company.id, company_ids=[Command.set(self.company.ids)],
         )

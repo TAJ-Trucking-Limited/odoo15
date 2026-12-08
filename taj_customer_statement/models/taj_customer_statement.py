@@ -17,8 +17,8 @@ class TajCustomerStatementService(models.AbstractModel):
         Book totals are company-currency controls. Customer positions and
         allocations use the original currency of each receivable item.
         """
-        if not (self.env.su or self.env.user.has_group("account.group_account_readonly")):
-            raise AccessError(_("Accounting report access is required."))
+        if not (self.env.su or self.env.user.has_group("taj_customer_statement.group_customer_statement")):
+            raise AccessError(_("Customer Statement access is required."))
         company = self.env["res.company"].browse(company_id)
         if company not in self.env.companies:
             raise AccessError(_("The company is outside the active accounting scope."))

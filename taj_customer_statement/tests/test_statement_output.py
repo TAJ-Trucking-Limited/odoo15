@@ -4,7 +4,8 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
-from lxml import html as lxml_html
+from lxml import etree, html as lxml_html
+import re
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError
@@ -144,6 +145,21 @@ class TestCustomerStatementOutput(TransactionCase):
         fx_rows = [row for row in view["rows"] if row["label"] == "Exchange Adjustment"]
         self.assertEqual(len(fx_rows), 2)
 
+    def test_same_currency_debit_and_credit_are_not_netted(self):
+        lines = self._post(date(2026, 4, 14), self.tzs, [
+            (100, 100, date(2026, 5, 1)),
+            (-30, -30, False),
+        ])
+        statement = self._generate()
+        view = self._present(statement)
+        row = next(row for row in view["rows"] if row["move_id"] == lines.move_id.id)
+        self.assertEqual(
+            sorted((component["debit"], component["credit"]) for component in row["components"]),
+            [(0, 30), (100, 0)],
+        )
+        tzs = next(pos for pos in statement["currency_positions"] if pos["currency"] == "TZS")
+        self.assertEqual((tzs["debits"], tzs["credits"]), (100, 30))
+
     def test_mixed_currency_components_stay_separate(self):
         self._post(date(2026, 4, 10), self.usd, [(250_000, 100, date(2026, 5, 1))])
         self._post(date(2026, 4, 10), self.tzs, [(50_000, 50_000, date(2026, 5, 1))])
@@ -184,6 +200,135 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(amounts["TZS"], 50_000)
         # Never collapse mixed currencies into one summed native amount.
         self.assertIsNone(mixed.get("amount"))
+
+    def _as_invoice(self, move):
+        """Label a fixture move as a customer invoice when the service builds the statement."""
+        generate = type(self.service).generate
+
+        def generate_with_invoice(service, *args, **kwargs):
+            statement = generate(service, *args, **kwargs)
+            for txn in statement["transactions"]:
+                if txn["move_id"] == move.id:
+                    txn["kind"] = "out_invoice"
+            return statement
+
+        return patch.object(type(self.service), "generate", generate_with_invoice)
+
+    def _xlsx_rows(self, wizard):
+        """Return the worksheet as a list of {column letter: value} rows."""
+        from xlsxwriter.workbook import Workbook
+        buffer = BytesIO()
+        workbook = Workbook(buffer, {"in_memory": True})
+        self.env["report.taj_customer_statement.report_customer_statement_xlsx"].generate_xlsx_report(
+            workbook, None, wizard,
+        )
+        workbook.close()
+        with zipfile.ZipFile(BytesIO(buffer.getvalue())) as archive:
+            shared = etree.fromstring(archive.read("xl/sharedStrings.xml"))
+            sheet = etree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+        strings = ["".join(item.itertext()) for item in shared.findall(f"{main}si")]
+        rows = []
+        for xml_row in sheet.iter(f"{main}row"):
+            cells = {}
+            for cell in xml_row.findall(f"{main}c"):
+                value = cell.find(f"{main}v")
+                if value is None:
+                    continue
+                column = re.match(r"[A-Z]+", cell.get("r")).group()
+                cells[column] = strings[int(value.text)] if cell.get("t") == "s" else float(value.text)
+            rows.append(cells)
+        return rows
+
+    def test_same_currency_installments_merge_into_one_component_with_a_note(self):
+        move = self._post(date(2026, 4, 10), self.usd, [
+            (250_000, 100, date(2026, 5, 15)),
+            (375_000, 150, date(2026, 4, 15)),
+        ]).move_id
+        note = "2 installments: 2026-04-15 USD 150.00; 2026-05-15 USD 100.00"
+        with self._as_invoice(move):
+            statement = self._generate()
+            view = self._present(statement)
+            usd_view = self.presentation._present(statement, currency_id=self.usd.id)
+            wizard = self._wizard()
+            wizard.action_generate()
+            pdf_action = self.env.ref("taj_customer_statement.action_report_taj_customer_statement_pdf")
+            pdf_html, _kind = self.env["ir.actions.report"]._render_qweb_html(pdf_action.report_name, wizard.ids)
+            xlsx_rows = self._xlsx_rows(wizard)
+        for shown in (view, usd_view):
+            row = next(row for row in shown["rows"] if row["move_id"] == move.id)
+            self.assertEqual(len(row["components"]), 1)
+            component = row["components"][0]
+            self.assertEqual(component["currency"], "USD")
+            self.assertEqual(component["amount"], 250)
+            self.assertEqual((component["debit"], component["credit"]), (250, 0))
+            self.assertEqual(component["maturity"], "2026-04-15")
+            self.assertEqual(row["installment_notes"], [note])
+        # Totals, aging and the running balance come from the service and do not change.
+        position = next(pos for pos in view["currency_positions"] if pos["currency"] == "USD")
+        service_position = next(pos for pos in statement["currency_positions"] if pos["currency"] == "USD")
+        for field in ("debits", "outstanding", "gross_overdue", "due_today", "closing"):
+            self.assertEqual(position[field], service_position[field])
+        self.assertEqual((position["debits"], position["outstanding"], position["gross_overdue"]), (250, 250, 150))
+        row = next(row for row in view["rows"] if row["move_id"] == move.id)
+        self.assertEqual([pos["amount"] for pos in row["running_positions"]], [250])
+        self.assertIn(note, wizard.preview_html)
+        self.assertNotIn("Multiple installments", wizard.preview_html)
+        self.assertIn(note.encode(), pdf_html)
+        self.assertIn(note, [cell for xlsx_row in xlsx_rows for cell in xlsx_row.values()])
+
+    def test_invoice_with_mixed_currencies_keeps_separate_components(self):
+        move = self.env["account.move"].create({
+            "journal_id": self.journal.id,
+            "date": date(2026, 4, 12),
+            "line_ids": [
+                Command.create({
+                    "name": "USD first", "account_id": self.receivable.id,
+                    "partner_id": self.customer.id, "currency_id": self.usd.id,
+                    "balance": 250_000, "amount_currency": 100, "date_maturity": date(2026, 5, 1),
+                }),
+                Command.create({
+                    "name": "USD second", "account_id": self.receivable.id,
+                    "partner_id": self.customer.id, "currency_id": self.usd.id,
+                    "balance": 375_000, "amount_currency": 150, "date_maturity": date(2026, 6, 1),
+                }),
+                Command.create({
+                    "name": "TZS", "account_id": self.receivable.id,
+                    "partner_id": self.customer.id, "currency_id": self.tzs.id,
+                    "balance": 50_000, "amount_currency": 50_000, "date_maturity": date(2026, 5, 20),
+                }),
+                Command.create({
+                    "name": "Offset", "account_id": self.offset.id, "currency_id": self.tzs.id,
+                    "balance": -675_000, "amount_currency": -675_000,
+                }),
+            ],
+        })
+        move.action_post()
+        with self._as_invoice(move):
+            view = self._present(self._generate())
+        row = next(row for row in view["rows"] if row["move_id"] == move.id)
+        by_currency = {component["currency"]: component for component in row["components"]}
+        self.assertEqual(len(row["components"]), 2)
+        self.assertEqual((by_currency["USD"]["amount"], by_currency["USD"]["maturity"]), (250, "2026-05-01"))
+        self.assertEqual((by_currency["TZS"]["amount"], by_currency["TZS"]["maturity"]), (50_000, "2026-05-20"))
+        self.assertEqual(by_currency["TZS"]["installment_note"], "")
+        self.assertEqual(row["installment_notes"], [
+            "2 installments: 2026-05-01 USD 100.00; 2026-06-01 USD 150.00",
+        ])
+
+    def test_xlsx_transaction_headers_follow_the_preview_table(self):
+        self._april_fixture()
+        wizard = self._wizard()
+        wizard.action_generate()
+        table = lxml_html.fromstring(wizard.preview_html).xpath(
+            '//table[contains(@class, "taj-statement-transactions")]',
+        )[0]
+        preview_headers = [header.text_content().strip() for header in table.xpath(".//thead//th")]
+        rows = self._xlsx_rows(wizard)
+        title = next(index for index, cells in enumerate(rows) if cells.get("A") == "Transactions")
+        self.assertEqual(list(rows[title + 1].values()), preview_headers)
+        self.assertEqual(preview_headers[:3], ["Document", "Invoice Date", "Due Date"])
+        self.assertEqual(preview_headers[-4:], ["Currency", "Debit", "Credit", "Balance"])
 
     def test_multiple_shipments_associated_with_one_document_row(self):
         lines = self._post(date(2026, 4, 8), self.usd, [

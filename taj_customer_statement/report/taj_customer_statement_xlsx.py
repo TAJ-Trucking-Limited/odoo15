@@ -10,6 +10,12 @@ SHIPMENT_COLUMNS = (
     ("container_number", "Container Number"),
     ("consignee", "Consignee"),
 )
+# Transaction table headers, in the order and with the labels of the preview and PDF table.
+TRANSACTION_HEADERS = (
+    ["Document", "Invoice Date", "Due Date"]
+    + [label for _key, label in SHIPMENT_COLUMNS]
+    + ["Currency", "Debit", "Credit", "Balance"]
+)
 
 
 class ReportTajCustomerStatementXlsx(models.AbstractModel):
@@ -20,6 +26,7 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
     def generate_xlsx_report(self, workbook, data, wizards):
         header = workbook.add_format({"bold": True})
         text = workbook.add_format({"num_format": "@"})
+        document_text = workbook.add_format({"num_format": "@", "text_wrap": True, "valign": "top"})
         money_formats = {}
         for wizard in wizards:
             view = wizard._presentation_for_render()
@@ -30,11 +37,11 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
                     number_format = "#,##0" + ("." + "0" * decimals if decimals else "")
                     money_formats[currency.id] = workbook.add_format({"num_format": number_format})
             sheet = workbook.add_worksheet("Customer Statement")
-            sheet.set_column("A:A", 13)
-            sheet.set_column("B:D", 21)
-            sheet.set_column("E:E", 17)
-            sheet.set_column("F:F", 52)
-            sheet.set_column("G:R", 20)
+            sheet.set_column("A:A", 24)
+            sheet.set_column("B:C", 16)
+            sheet.set_column("D:D", 30)
+            sheet.set_column("E:K", 18)
+            sheet.set_column("L:N", 18)
             sheet.write_string(0, 0, "TAJ Customer Statement", header)
             sheet.write_string(1, 0, "Company")
             sheet.write_string(1, 1, view["company_name"] or "", text)
@@ -49,6 +56,13 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
             sheet.write_string(4, 1, view["reference"], text)
             sheet.write_string(5, 0, "Generated")
             sheet.write_string(5, 1, view["generated_on"], text)
+            if view.get("is_currency_filtered"):
+                sheet.write_string(6, 0, "Currency scope", header)
+                sheet.write_string(
+                    6, 1,
+                    f"{view['currency_scope']}. Other currencies are excluded from balances and totals.",
+                    text,
+                )
 
             row = 7
             sheet.write_string(row, 0, "Currency Positions", header)
@@ -76,18 +90,13 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
             row += 1
             sheet.write_string(row, 0, "Transactions", header)
             row += 1
-            txn_headers = [
-                "Accounting Date", "Document", "Type", "Currency", "Native Amount",
-                "Applied", "Due Date", "Balance",
-            ] + [label for _key, label in SHIPMENT_COLUMNS] + ["Invoice Date", "Debit", "Credit"]
-            for col, label in enumerate(txn_headers):
+            for col, label in enumerate(TRANSACTION_HEADERS):
                 sheet.write_string(row, col, label, header)
             row += 1
 
             for txn in view["rows"]:
                 components = txn["components"]
                 shipments = txn["shipments"] or [self._blank_shipment()]
-                applications = txn["applications"]
                 running = ", ".join(
                     f"{pos['currency']} {pos['amount_text']}"
                     for pos in txn.get("running_positions", [])
@@ -101,27 +110,27 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
                         else self._blank_shipment()
                     )
                     if index == 0:
-                        sheet.write_string(row, 0, txn["date"] or "", text)
-                        sheet.write_string(row, 1, txn["reference"] or "", text)
-                        sheet.write_string(row, 2, txn["label"] or "", text)
-                        sheet.write_string(
-                            row, 5, self._applications_text(applications), text,
-                        )
-                        sheet.write_string(row, 7, running, text)
-                        sheet.write_string(row, 15, txn["invoice_date"], text)
+                        # Same as the PDF: reference, document type and, when it differs, the posting date.
+                        document = [txn["reference"] or "", txn["label"] or ""]
+                        if txn["date"] != txn["invoice_date"]:
+                            document.append(f"Posted {txn['date']}")
+                        sheet.write_string(row, 0, "\n".join(document), document_text)
+                        sheet.write_string(row, 1, txn["invoice_date"] or "", text)
+                        sheet.write_string(row, 13, running, text)
                     if component:
-                        sheet.write_string(row, 3, component.get("currency") or "", text)
-                        sheet.write_number(
-                            row, 4, component["amount"], money_formats[component["currency_id"]],
-                        )
-                        sheet.write_string(row, 6, component.get("maturity") or "", text)
-                        for col, field in ((16, "debit"), (17, "credit")):
+                        sheet.write_string(row, 2, component.get("maturity") or "", text)
+                        sheet.write_string(row, 10, component.get("currency") or "", text)
+                        for col, field in ((11, "debit"), (12, "credit")):
                             if component[field]:
                                 sheet.write_number(
                                     row, col, component[field], money_formats[component["currency_id"]],
                                 )
-                    for col, (field, _label) in enumerate(SHIPMENT_COLUMNS, start=8):
+                    for col, (field, _label) in enumerate(SHIPMENT_COLUMNS, start=3):
                         sheet.write_string(row, col, shipment.get(field) or "", text)
+                    row += 1
+                # Installment, settlement and excluded-amount notes sit under the document, as in the PDF.
+                for note in self._notes(txn):
+                    sheet.write_string(row, 0, note, text)
                     row += 1
 
     @staticmethod
@@ -129,10 +138,14 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
         return {field: "" for field, _label in SHIPMENT_COLUMNS}
 
     @staticmethod
-    def _applications_text(applications):
-        return " | ".join(
-            app["note"] for app in applications if app.get("note")
-        )
+    def _notes(txn):
+        notes = list(txn.get("installment_notes") or [])
+        settlements = [app["note"] for app in txn.get("applications") or [] if app.get("note")]
+        if settlements:
+            notes.append("Settlement: " + " | ".join(settlements))
+        if txn.get("excluded_note"):
+            notes.append(txn["excluded_note"])
+        return notes
 
 
 class ReportTajStatementIssueXlsx(models.AbstractModel):

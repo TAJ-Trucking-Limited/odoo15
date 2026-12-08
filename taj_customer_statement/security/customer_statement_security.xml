@@ -20,4 +20,10 @@
         <field name="model_id" ref="model_taj_customer_statement_issue"/>
         <field name="domain_force">[('company_id', 'in', company_ids)]</field>
     </record>
+
+    <record id="rule_statement_delivery_company" model="ir.rule">
+        <field name="name">Customer Statement deliveries in active companies</field>
+        <field name="model_id" ref="model_taj_customer_statement_delivery"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
 </odoo>

@@ -29,6 +29,11 @@
                         <field name="partner_id"/>
                         <field name="period_start"/>
                         <field name="period_end"/>
+                        <field name="available_currency_ids" invisible="1"/>
+                        <field name="currency_id" placeholder="All Currencies"
+                               domain="[('id', 'in', available_currency_ids)]"
+                               options="{'no_create': True, 'no_open': True}"
+                               readonly="correction_of_id"/>
                         <field name="correction_of_id" invisible="not correction_of_id"/>
                     </group>
                     <group>
@@ -46,6 +51,7 @@
                     <button name="action_export_pdf" string="Export PDF" type="object" class="btn-secondary"/>
                     <button name="action_export_excel" string="Export Excel" type="object" class="btn-secondary"/>
                     <button name="action_issue" string="Issue and Archive" type="object" class="btn-secondary"/>
+                    <button name="action_open_send" string="Send by Email" type="object" class="btn-secondary"/>
                     <button string="Close" special="cancel" class="btn-secondary"/>
                 </footer>
             </form>

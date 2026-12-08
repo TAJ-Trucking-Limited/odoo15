@@ -2,3 +2,9 @@ from . import taj_customer_statement
 from . import taj_customer_statement_presentation
 from . import taj_customer_statement_issue
 from . import taj_customer_statement_wizard
+from . import taj_customer_statement_delivery
+from . import taj_customer_statement_send
+from . import mail_mail
+from . import res_company
+from . import res_config_settings
+from . import res_partner

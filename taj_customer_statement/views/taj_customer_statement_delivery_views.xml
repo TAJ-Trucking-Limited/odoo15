@@ -1,0 +1,239 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_statement_delivery_list" model="ir.ui.view">
+        <field name="name">taj.customer.statement.delivery.list</field>
+        <field name="model">taj.customer.statement.delivery</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0" delete="0"
+                  decoration-danger="state == 'failed'" decoration-warning="state == 'uncertain'"
+                  decoration-muted="state == 'skipped'">
+                <field name="partner_id"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="period_start"/>
+                <field name="period_end"/>
+                <field name="delivery_type"/>
+                <field name="issue_id"/>
+                <field name="currency_scope" string="Currency Scope"/>
+                <field name="state" widget="badge"
+                       decoration-success="state == 'sent'" decoration-info="state == 'queued'"
+                       decoration-danger="state == 'failed'"
+                       decoration-warning="state in ('uncertain', 'skipped')"/>
+                <field name="email_to"/>
+                <field name="email_cc" optional="hide"/>
+                <field name="queued_at"/>
+                <field name="sent_at" optional="show"/>
+                <field name="reason" optional="show"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_statement_delivery_form" model="ir.ui.view">
+        <field name="name">taj.customer.statement.delivery.form</field>
+        <field name="model">taj.customer.statement.delivery</field>
+        <field name="arch" type="xml">
+            <form create="0" edit="0" delete="0">
+                <header>
+                    <button name="action_retry" type="object" string="Retry with Archived Files"
+                            class="btn-primary" invisible="state != 'failed'"
+                            confirm="Queue this statement again with the original archived files?"/>
+                    <button name="action_confirm_delivered" type="object" string="Confirm Delivered"
+                            invisible="state != 'uncertain'"
+                            confirm="Mark this email as delivered? It will not be sent again."/>
+                    <button name="action_confirm_not_delivered" type="object" string="Confirm Not Delivered"
+                            invisible="state != 'uncertain'"
+                            confirm="Mark this email as not delivered? Retry becomes available."/>
+                    <field name="state" widget="statusbar" statusbar_visible="queued,sent"/>
+                </header>
+                <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button name="action_open_issue" type="object" class="oe_stat_button"
+                                icon="fa-file-text-o" invisible="not issue_id" string="Issued Statement"/>
+                    </div>
+                    <h1><field name="display_name"/></h1>
+                    <div class="alert alert-warning" role="alert" invisible="not reason">
+                        <field name="reason" nolabel="1"/>
+                    </div>
+                    <group>
+                        <group string="Statement">
+                            <field name="partner_id"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="period_start"/>
+                            <field name="period_end"/>
+                            <field name="issue_id"/>
+                            <field name="currency_scope" string="Currency Scope"/>
+                            <field name="delivery_type"/>
+                        </group>
+                        <group string="Email">
+                            <field name="email_from"/>
+                            <field name="email_to"/>
+                            <field name="email_cc"/>
+                            <field name="attachment_ids" widget="many2many_binary"/>
+                            <field name="requested_by_id"/>
+                            <field name="queued_at"/>
+                            <field name="sent_at"/>
+                            <field name="attempt_count"/>
+                        </group>
+                    </group>
+                    <group string="History">
+                        <field name="log" nolabel="1" colspan="2"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_statement_delivery_search" model="ir.ui.view">
+        <field name="name">taj.customer.statement.delivery.search</field>
+        <field name="model">taj.customer.statement.delivery</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="partner_id"/>
+                <field name="issue_id"/>
+                <filter name="needs_action" string="Needs Action"
+                        domain="[('state', 'in', ('failed', 'uncertain'))]"/>
+                <filter name="skipped" string="Skipped" domain="[('state', '=', 'skipped')]"/>
+                <filter name="sent" string="Sent" domain="[('state', '=', 'sent')]"/>
+                <separator/>
+                <filter name="scheduled" string="Scheduled" domain="[('delivery_type', '=', 'scheduled')]"/>
+                <filter name="manual" string="Manual" domain="[('delivery_type', '=', 'manual')]"/>
+                <group>
+                    <filter name="group_state" string="Status" context="{'group_by': 'state'}"/>
+                    <filter name="group_period" string="Period End" context="{'group_by': 'period_end'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_statement_delivery" model="ir.actions.act_window">
+        <field name="name">Customer Statement Deliveries</field>
+        <field name="res_model">taj.customer.statement.delivery</field>
+        <field name="view_mode">list,form</field>
+        <field name="search_view_id" ref="view_statement_delivery_search"/>
+    </record>
+
+    <menuitem id="menu_statement_delivery" name="Customer Statement Deliveries"
+              parent="account.menu_finance_reports" action="action_statement_delivery"
+              groups="taj_customer_statement.group_customer_statement" sequence="42"/>
+
+    <record id="rule_customer_statement_send_owner" model="ir.rule">
+        <field name="name">Customer Statement send wizard owner</field>
+        <field name="model_id" ref="model_taj_customer_statement_send"/>
+        <field name="domain_force">[('create_uid', '=', user.id)]</field>
+    </record>
+
+    <record id="view_statement_send_form" model="ir.ui.view">
+        <field name="name">taj.customer.statement.send.form</field>
+        <field name="model">taj.customer.statement.send</field>
+        <field name="arch" type="xml">
+            <form string="Send Customer Statement">
+                <div class="alert alert-danger" role="alert" invisible="not blocking_reason">
+                    <strong>Sending is blocked.</strong>
+                    <field name="blocking_reason" nolabel="1"/>
+                </div>
+                <div class="alert alert-info" role="alert" invisible="not archived_notice">
+                    <field name="archived_notice" nolabel="1"/>
+                </div>
+                <group>
+                    <group string="Statement">
+                        <field name="statement_wizard_id" invisible="1"/>
+                        <field name="issue_id" invisible="1"/>
+                        <field name="partner_id" readonly="1"/>
+                        <field name="company_id" readonly="1" groups="base.group_multi_company"/>
+                        <field name="period_start" readonly="1"/>
+                        <field name="period_end" readonly="1"/>
+                        <field name="currency_scope" string="Currency Scope"/>
+                        <field name="correction_of_id" readonly="1" invisible="not correction_of_id"/>
+                    </group>
+                    <group string="Email">
+                        <field name="company_id" invisible="1"/>
+                        <field name="email_from"/>
+                        <field name="to_partner_id" options="{'no_create': True, 'no_open': True}"
+                               domain="[('commercial_partner_id', '=', partner_id), ('active', '=', True), ('email', '!=', False), ('company_id', 'in', [False, company_id])]"/>
+                        <field name="cc_partner_ids" widget="many2many_tags" options="{'no_create': True, 'no_open': True}"
+                               domain="[('commercial_partner_id', '=', partner_id), ('active', '=', True), ('email', '!=', False), ('company_id', 'in', [False, company_id])]"/>
+                        <field name="email_to"/>
+                        <field name="email_cc" invisible="not email_cc"/>
+                        <field name="attach_xlsx"/>
+                    </group>
+                </group>
+                <p class="text-muted">
+                    To and CC start as the customer's configured contacts. Changing them applies to this email
+                    only, is recorded in the delivery log and is kept if the delivery is retried.
+                </p>
+                <p class="text-muted" invisible="issue_id">
+                    Sending issues a new statement reference, archives its exact PDF and Excel files,
+                    and queues the email with the PDF attached.
+                </p>
+                <p class="text-muted" invisible="not issue_id">
+                    Sending queues the email with the archived PDF attached. No new statement is issued.
+                </p>
+                <footer>
+                    <button name="action_send" string="Send" type="object" class="btn-primary"
+                            invisible="blocking_reason or not issue_id"/>
+                    <button name="action_send" string="Issue and Send" type="object" class="btn-primary"
+                            invisible="blocking_reason or issue_id"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="res_config_settings_view_form_customer_statement" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.taj.customer.statement</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="account.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//block[@id='invoicing_settings']" position="after">
+                <block title="Customer Statements" id="taj_customer_statement_settings">
+                    <setting id="taj_statement_sender" string="Statement sender" company_dependent="1"
+                             help="Sender address for manual and automatic Customer Statement emails">
+                        <field name="taj_statement_email_from" placeholder="accounts@example.com"/>
+                    </setting>
+                    <setting id="taj_statement_auto_send" company_dependent="1"
+                             help="Email the previous completed month's statement to opted-in customers. Manual sending is always available.">
+                        <field name="taj_statement_auto_send"/>
+                        <div class="content-group mt16" invisible="not taj_statement_auto_send">
+                            <div class="row">
+                                <label for="taj_statement_send_day" string="Day of month" class="col-lg-4 o_light_label"/>
+                                <field name="taj_statement_send_day"/>
+                            </div>
+                            <div class="row">
+                                <label for="taj_statement_send_time" string="Time" class="col-lg-4 o_light_label"/>
+                                <field name="taj_statement_send_time" widget="float_time"/>
+                            </div>
+                            <div class="row">
+                                <label for="taj_statement_tz" string="Timezone" class="col-lg-4 o_light_label"/>
+                                <field name="taj_statement_tz"/>
+                            </div>
+                        </div>
+                    </setting>
+                    <setting id="taj_statement_emergency_stop" company_dependent="1"
+                             help="Suspend every automatic Customer Statement delivery now">
+                        <field name="taj_statement_emergency_stop"/>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_partner_property_form_customer_statement" model="ir.ui.view">
+        <field name="name">res.partner.form.inherit.taj.customer.statement</field>
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="account.view_partner_property_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[@id='invoice_send_settings']" position="after">
+                <group string="Customer Statements" name="taj_customer_statement"
+                       groups="taj_customer_statement.group_customer_statement">
+                    <field name="taj_statement_auto_send"/>
+                    <field name="taj_statement_billing_id"
+                           domain="[('commercial_partner_id', '=', commercial_partner_id), ('email', '!=', False)]"
+                           options="{'no_create': True}" placeholder="Invoice Address contact"/>
+                    <field name="taj_statement_cc_ids" widget="many2many_tags"
+                           domain="[('commercial_partner_id', '=', commercial_partner_id), ('email', '!=', False)]"
+                           options="{'no_create': True}"/>
+                    <field name="taj_statement_last_delivery_id" readonly="1"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>

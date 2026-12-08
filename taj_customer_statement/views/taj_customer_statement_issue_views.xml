@@ -25,6 +25,7 @@
                 <field name="company_id" groups="base.group_multi_company"/>
                 <field name="period_start"/>
                 <field name="period_end"/>
+                <field name="currency_scope" string="Currency Scope"/>
                 <field name="issued_at"/>
                 <field name="issued_by_id"/>
                 <field name="correction_of_id" optional="show"/>
@@ -40,9 +41,13 @@
                 <header>
                     <button name="action_download_pdf" type="object" string="Download PDF" class="btn-primary"/>
                     <button name="action_download_xlsx" type="object" string="Download Excel"/>
-                    <button name="action_prepare_correction" type="object" string="Prepare Correction"/>
+                    <button name="action_send_by_email" type="object" string="Send by Email"
+                            invisible="not is_latest"/>
+                    <button name="action_prepare_correction" type="object" string="Prepare Correction"
+                            invisible="not is_latest"/>
                 </header>
                 <sheet>
+                    <field name="is_latest" invisible="1"/>
                     <h1><field name="name"/></h1>
                     <group>
                         <group>
@@ -50,6 +55,7 @@
                             <field name="company_id"/>
                             <field name="period_start"/>
                             <field name="period_end"/>
+                            <field name="currency_scope" string="Currency Scope"/>
                         </group>
                         <group>
                             <field name="issued_at"/>
@@ -57,6 +63,25 @@
                             <field name="correction_of_id" invisible="not correction_of_id"/>
                         </group>
                     </group>
+                    <notebook>
+                        <page string="Email Deliveries" name="deliveries">
+                            <field name="delivery_ids" readonly="1">
+                                <list>
+                                    <field name="delivery_type"/>
+                                    <field name="state" widget="badge"
+                                           decoration-success="state == 'sent'"
+                                           decoration-info="state == 'queued'"
+                                           decoration-danger="state == 'failed'"
+                                           decoration-warning="state in ('uncertain', 'skipped')"/>
+                                    <field name="email_to"/>
+                                    <field name="email_cc"/>
+                                    <field name="queued_at"/>
+                                    <field name="sent_at"/>
+                                    <field name="attempt_count"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
                 </sheet>
             </form>
         </field>
