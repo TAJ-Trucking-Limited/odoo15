@@ -172,7 +172,6 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
         sections = self._sections(wizard.preview_html)
         self.assertEqual(len(sections), 2)
         tzs, usd = sections
-        self.assertIn("DRAFT-", wizard.preview_html)
         self.assertEqual(number(usd["cards"]["Total Balance Due"]), 250)
         self.assertEqual(number(tzs["cards"]["Total Balance Due"]), 0)
         self.assertEqual(number(tzs["cards"]["Total Credit"]), 1_950_000)

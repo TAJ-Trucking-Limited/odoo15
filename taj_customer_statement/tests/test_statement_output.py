@@ -471,8 +471,9 @@ class TestCustomerStatementOutput(TransactionCase):
         self._april_fixture()
         wizard = self._wizard()
         wizard.action_generate()
-        self.assertIn("TAJ Customer Statement", wizard.preview_html)
-        self.assertIn("Draft reference", wizard.preview_html)
+        # No title or reference block next to the logo; the reference prints in the PDF footer.
+        self.assertNotIn("TAJ Customer Statement", wizard.preview_html)
+        self.assertNotIn("Draft reference", wizard.preview_html)
         self.assertIn("Generated", wizard.preview_html)
         summary = lxml_html.fromstring(wizard.preview_html).xpath(
             "//h3[normalize-space(.) = 'Summary by Currency']/following-sibling::table[1]"
@@ -514,17 +515,18 @@ class TestCustomerStatementOutput(TransactionCase):
         company.invalidate_recordset(["uses_default_logo"])
         self.assertTrue(company.uses_default_logo)
         html, _kind = reports._render_qweb_html(pdf_action.report_name, wizard.ids)
-        header = lxml_html.fromstring(html).xpath("//table[hasclass('taj-statement-header')]")
-        self.assertTrue(header, "the unified PDF uses the table header that wkhtmltopdf can lay out")
+        header = lxml_html.fromstring(html).xpath("//div[hasclass('taj-statement-header')]")
+        self.assertTrue(header)
         logo = header[0].xpath(".//img/@src")
         self.assertEqual(len(logo), 1)
         self.assertTrue(logo[0].startswith("data:image/png;base64,"))
-        # The company's report table style (borders) must not reach the header.
-        self.assertIn("o_ignore_layout_styling", header[0].get("class"))
+        # The header is not a table, so no table border can box it.
+        self.assertFalse(lxml_html.fromstring(html).xpath("//table[hasclass('taj-statement-header')]"))
+        self.assertNotIn("Draft reference", header[0].text_content())
         # Without a company logo the header falls back to the company name.
         wizard.company_id.logo = False
         html, _kind = reports._render_qweb_html(pdf_action.report_name, wizard.ids)
-        header = lxml_html.fromstring(html).xpath("//table[hasclass('taj-statement-header')]")[0]
+        header = lxml_html.fromstring(html).xpath("//div[hasclass('taj-statement-header')]")[0]
         self.assertFalse(header.xpath(".//img"))
         self.assertIn(wizard.company_id.name, header.text_content())
 

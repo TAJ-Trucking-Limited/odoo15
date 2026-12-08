@@ -199,7 +199,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         wizard.action_generate()
         pdf_action = self.env.ref("taj_customer_statement.action_report_taj_customer_statement_pdf")
         pdf_html, _kind = self.env["ir.actions.report"]._render_qweb_html(pdf_action.report_name, wizard.ids)
-        # The currency is stated once, in the header, in every output.
+        # The currency is stated once, in the details line, in every output.
         for markup in (wizard.preview_html, pdf_html.decode()):
             text = " ".join(lxml_html.fromstring(markup).text_content().split())
             self.assertEqual(text.count("Currency: USD"), 1)

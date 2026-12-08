@@ -54,27 +54,12 @@
     </template>
 
     <template id="statement_header">
-        <!-- A table, not flexbox: wkhtmltopdf ignores flex, which dropped the right-hand alignment. -->
-        <table class="taj-statement-header o_ignore_layout_styling" style="width: 100%; border: 0;">
-            <tr>
-                <td style="vertical-align: top; border: 0;">
-                    <img t-if="doc.get('logo_uri')" t-att-src="doc['logo_uri']"
-                         t-att-alt="doc['company_name']" style="max-height: 64px; max-width: 220px;"/>
-                    <h3 t-else="" t-out="doc['company_name']"/>
-                </td>
-                <td style="vertical-align: top; text-align: right; border: 0;">
-                    <h2>TAJ Customer Statement</h2>
-                    <div t-if="doc.get('reference')">
-                        <t t-if="doc.get('is_draft')">Draft reference</t>
-                        <t t-else="">Statement reference</t>
-                        <strong t-out="doc['reference']"/>
-                    </div>
-                    <div t-if="doc.get('currency_scope_code')" class="taj-statement-scope">
-                        <strong>Currency: <span t-out="doc['currency_scope_code']"/></strong>
-                    </div>
-                </td>
-            </tr>
-        </table>
+        <!-- Logo only, no table: a table here printed a box around the header on staging. -->
+        <div class="taj-statement-header" style="margin-bottom: 6pt;">
+            <img t-if="doc.get('logo_uri')" t-att-src="doc['logo_uri']"
+                 t-att-alt="doc['company_name']" style="max-height: 64px; max-width: 220px;"/>
+            <h3 t-else="" t-out="doc['company_name']"/>
+        </div>
     </template>
 
     <!-- Document, Invoice Date, Due Date and the first shipment's cells of a transaction row. -->
@@ -138,6 +123,7 @@
         <p>
             <strong t-out="doc['customer_name']"/>
             | <span t-out="doc['period_start']"/> – <span t-out="doc['period_end']"/>
+            <span t-if="doc.get('currency_scope_code')"> | <strong>Currency: <span t-out="doc['currency_scope_code']"/></strong></span>
             <span t-if="doc.get('generated_on')"> | Generated <span t-out="doc['generated_on']"/></span>
         </p>
 
