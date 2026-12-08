@@ -4,7 +4,8 @@
         <field name="name">Customer Statement</field>
         <field name="res_model">taj.customer.statement.wizard</field>
         <field name="view_mode">form</field>
-        <field name="target">current</field>
+        <field name="target">new</field>
+        <field name="context">{'dialog_size': 'extra-large'}</field>
     </record>
 
     <menuitem id="menu_customer_statement" name="Customer Statement"
@@ -21,12 +22,7 @@
         <field name="name">TAJ Customer Statement Wizard Form</field>
         <field name="model">taj.customer.statement.wizard</field>
         <field name="arch" type="xml">
-            <form string="Generate Customer Statement">
-                <header>
-                    <button name="action_generate" string="Generate Preview" type="object" class="btn-primary"/>
-                    <button name="action_export_pdf" string="Export PDF" type="object"/>
-                    <button name="action_export_excel" string="Export Excel" type="object"/>
-                </header>
+            <form string="Customer Statement">
                 <sheet>
                     <group>
                         <field name="company_id"/>
@@ -41,6 +37,12 @@
                         <field name="preview_html" widget="html" readonly="1" nolabel="1"/>
                     </div>
                 </sheet>
+                <footer>
+                    <button name="action_generate" string="Generate Preview" type="object" class="btn-primary"/>
+                    <button name="action_export_pdf" string="Export PDF" type="object" class="btn-secondary"/>
+                    <button name="action_export_excel" string="Export Excel" type="object" class="btn-secondary"/>
+                    <button string="Close" special="cancel" class="btn-secondary"/>
+                </footer>
             </form>
         </field>
     </record>

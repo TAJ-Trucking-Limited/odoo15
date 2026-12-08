@@ -73,13 +73,10 @@ class TajCustomerStatementWizard(models.TransientModel):
             )
         else:
             self.preview_html = False
-        return {
-            "type": "ir.actions.act_window",
-            "res_model": "taj.customer.statement.wizard",
-            "res_id": self.id,
-            "view_mode": "form",
-            "target": "current",
-        }
+        action = self.env["ir.actions.actions"]._for_xml_id(
+            "taj_customer_statement.action_taj_customer_statement_wizard",
+        )
+        return {**action, "res_id": self.id}
 
     def action_export_pdf(self):
         self.ensure_one()

@@ -279,13 +279,16 @@ class TestCustomerStatementOutput(TransactionCase):
     def test_preview_renders_opening_without_period_transactions(self):
         self._post(date(2026, 3, 31), self.tzs, [(100, 100, date(2026, 5, 1))])
         wizard = self._wizard()
-        wizard.action_generate()
+        preview_action = wizard.action_generate()
         self.assertIn("<table", wizard.preview_html)
         self.assertIn("Opening", wizard.preview_html)
         self.assertIn("100.0", wizard.preview_html)
         self.assertIn("No transactions", wizard.preview_html)
-        self.assertEqual(self.env.ref("taj_customer_statement.menu_customer_statement").action._name,
-                         "ir.actions.act_window")
+        menu_action = self.env.ref("taj_customer_statement.menu_customer_statement").action
+        self.assertEqual(menu_action._name, "ir.actions.act_window")
+        self.assertEqual(menu_action.target, "new")
+        self.assertEqual(preview_action["target"], "new")
+        self.assertEqual(preview_action["res_id"], wizard.id)
 
     def test_credit_note_is_distinct_from_receipt(self):
         credit_lines = self._post(date(2026, 4, 15), self.tzs, [(-200, -200, False)])
