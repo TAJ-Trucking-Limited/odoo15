@@ -2,13 +2,12 @@
 from datetime import timedelta
 
 from odoo import Command, _, api, fields, models
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import UserError
 from odoo.tools import html_escape
 from odoo.tools.misc import format_date
 
 from .statement_schedule import render_mail_text
 
-STATEMENT_GROUP = "taj_customer_statement.group_customer_statement"
 # Odoo failure types that mean the mail server never accepted the message.
 KNOWN_MAIL_FAILURES = {
     "mail_email_invalid", "mail_email_missing", "mail_from_invalid", "mail_from_missing",
@@ -79,25 +78,17 @@ class TajCustomerStatementDelivery(models.Model):
         string="Issued Statements", readonly=True, check_company=True,
         help="The statements this email carries: one per currency in per-currency mode.",
     )
-    issue_id = fields.Many2one(
-        "taj.customer.statement.issue", string="Issued Statement", compute="_compute_issue_id", store=True,
-        check_company=True, ondelete="restrict", index="btree_not_null",
-        help="The first issued statement of this email.",
-    )
     reference_summary = fields.Char(string="Statement Reference", compute="_compute_reference_summary", store=True)
     currency_scope = fields.Char(compute="_compute_reference_summary", store=True)
     email_from = fields.Char(string="From", readonly=True)
     email_to = fields.Char(string="To", readonly=True)
     email_cc = fields.Char(string="CC", readonly=True)
-    attach_pdf = fields.Boolean(string="PDF Attached", readonly=True, default=True)
-    attach_xlsx = fields.Boolean(string="Excel Attached", readonly=True)
     report_format = fields.Selection(
         [("pdf", "PDF"), ("xlsx", "Excel"), ("both", "PDF and Excel")], string="Format",
-        compute="_compute_report_format", store=True,
+        required=True, readonly=True, default="pdf",
     )
     attachment_ids = fields.Many2many("ir.attachment", string="Sent Files", readonly=True)
     mail_id = fields.Many2one("mail.mail", string="Email", readonly=True, ondelete="set null", index="btree_not_null")
-    requested_by_id = fields.Many2one("res.users", readonly=True)
     queued_at = fields.Datetime(string="Queued At", readonly=True)
     sent_at = fields.Datetime(string="Accepted At", readonly=True, help="Time the mail server accepted the email.")
     attempt_count = fields.Integer(
@@ -105,7 +96,6 @@ class TajCustomerStatementDelivery(models.Model):
         help="Failed generation attempts plus emails queued, counted over the life of this delivery.",
     )
     log = fields.Text(readonly=True)
-    currency_summary = fields.Json(compute="_compute_currency_summary")
 
     # The atomic claim: the first insert for a slot wins, any other raises IntegrityError.
     _unique_scheduled_slot = models.UniqueIndex(
@@ -113,26 +103,13 @@ class TajCustomerStatementDelivery(models.Model):
         "A scheduled statement was already claimed for this company, customer and slot.",
     )
 
-    @api.depends("partner_id", "period_start", "period_end", "issue_id")
+    @api.depends("partner_id", "period_start", "period_end", "reference_summary")
     def _compute_display_name(self):
         for delivery in self:
             delivery.display_name = (
-                f"{delivery.issue_id.name or delivery.partner_id.display_name} "
+                f"{delivery.reference_summary or delivery.partner_id.display_name} "
                 f"({delivery.period_start} - {delivery.period_end})"
             )
-
-    @api.depends("attach_pdf", "attach_xlsx")
-    def _compute_report_format(self):
-        for delivery in self:
-            delivery.report_format = (
-                "both" if delivery.attach_pdf and delivery.attach_xlsx
-                else "xlsx" if delivery.attach_xlsx else "pdf"
-            )
-
-    @api.depends("issue_ids")
-    def _compute_issue_id(self):
-        for delivery in self:
-            delivery.issue_id = delivery.issue_ids.sorted(lambda issue: (issue.name, issue.id))[:1]
 
     @api.depends("issue_ids.name", "issue_ids.currency_scope")
     def _compute_reference_summary(self):
@@ -141,32 +118,16 @@ class TajCustomerStatementDelivery(models.Model):
             delivery.reference_summary = ", ".join(issues.mapped("name"))
             delivery.currency_scope = ", ".join(issues.mapped("currency_scope"))
 
-    @api.depends("issue_ids")
-    def _compute_currency_summary(self):
-        for delivery in self:
-            delivery.currency_summary = [
-                {
-                    "currency": position["currency"],
-                    "closing": position["display"]["closing"],
-                    "overdue": position["display"]["gross_overdue"],
-                }
-                for issue in delivery.issue_ids.sorted(lambda issue: (issue.name, issue.id))
-                for position in (issue.dataset or {}).get("presentation", {}).get("currency_positions", [])
-            ]
-
     # ------------------------------------------------------------------
     # Queueing and outcomes
     # ------------------------------------------------------------------
 
     @api.model
-    def _create_for_issues(self, issues, recipients, delivery_type, attach_xlsx=False, override_note=False):
+    def _create_for_issues(self, issues, recipients, delivery_type, report_format="pdf"):
         """Record one delivery for issued statements and put its email in the mail queue.
 
         One email carries every statement given (one per currency in per-currency
         mode), each with its own attachment.
-
-        ``override_note`` is the log line for recipients an operator changed from the
-        customer's configured contacts.
         """
         issue = issues[:1]
         delivery = self.sudo().create({
@@ -177,20 +138,14 @@ class TajCustomerStatementDelivery(models.Model):
             "delivery_type": delivery_type,
             "state": "queued",
             "issue_ids": [Command.set(issues.ids)],
-            "attach_xlsx": attach_xlsx,
-            "requested_by_id": self.env.uid,
+            "report_format": report_format,
         })
+        # A manual send has no evaluation: every currency of its statements is carried.
+        delivery.currency_totals = delivery._currency_totals(
+            [(issue.currency_id, issue.dataset["statement"], True, False) for issue in delivery.issue_ids],
+            delivery.issue_ids,
+        )
         delivery._queue_mail(recipients)
-        if override_note:
-            delivery._append_log(override_note)
-        if delivery_type == "manual":
-            issue.partner_id._taj_statement_audit(
-                issue.company_id, _("sent by email"),
-                _(
-                    "%(refs)s to %(to)s (delivery %(delivery)s)",
-                    refs=delivery.reference_summary, to=recipients["email_to"], delivery=delivery.display_name,
-                ),
-            )
         return delivery.sudo(False)
 
     def _attachment_files(self):
@@ -199,9 +154,9 @@ class TajCustomerStatementDelivery(models.Model):
         issues = self.issue_ids.with_context(bin_size=False).sorted(lambda issue: (issue.name, issue.id))
         files = []
         for issue in issues:
-            if self.attach_pdf:
+            if self.report_format in ("pdf", "both"):
                 files.append((issue, issue.pdf_filename, issue.pdf_file))
-            if self.attach_xlsx:
+            if self.report_format in ("xlsx", "both"):
                 files.append((issue, issue.xlsx_filename, issue.xlsx_file))
         return files
 
@@ -221,7 +176,9 @@ class TajCustomerStatementDelivery(models.Model):
             "customer": self.partner_id.name or "",
             "company": self.company_id.name or "",
             "period": f"{format_date(self.env, self.period_start)} - {format_date(self.env, self.period_end)}",
-            "balance": ", ".join(f"{row['currency']} {row['closing']}" for row in self.currency_summary or []),
+            "balance": ", ".join(
+                f"{row['currency']} {row['display_closing']}" for row in self.currency_totals or [] if row["qualified"]
+            ),
             "reference": self.reference_summary or "",
         }
         subject = " ".join(render_mail_text(config["mail_subject"], values).split())
@@ -331,15 +288,10 @@ class TajCustomerStatementDelivery(models.Model):
     # Operator actions
     # ------------------------------------------------------------------
 
-    def _check_operator(self):
-        if not self.env.user.has_group(STATEMENT_GROUP):
-            raise AccessError(_("Customer Statement access is required."))
-        self.check_access("read")
-
     def action_retry(self):
         """Retry a failed delivery with the original issued files, on the same record."""
         for delivery in self:
-            delivery._check_operator()
+            delivery.check_access("read")
             if delivery.state != "failed":
                 raise UserError(_("Only a failed delivery can be retried. Review uncertain deliveries first."))
             if not delivery.issue_ids:
@@ -347,11 +299,6 @@ class TajCustomerStatementDelivery(models.Model):
                 delivery.sudo()._run_claimed()
             else:
                 delivery._queue_mail(delivery._retry_recipients())
-            delivery.partner_id._taj_statement_audit(
-                delivery.company_id, _("retried"),
-                _("delivery %(delivery)s, attempt %(attempt)s", delivery=delivery.display_name,
-                  attempt=delivery.attempt_count),
-            )
         return True
 
     def _retry_recipients(self):
@@ -379,25 +326,8 @@ class TajCustomerStatementDelivery(models.Model):
 
     def _review_uncertain(self, state, note):
         for delivery in self:
-            delivery._check_operator()
+            delivery.check_access("read")
             if delivery.state != "uncertain":
                 raise UserError(_("Only a delivery that needs review can be confirmed."))
             delivery.sudo().write({"state": state})
             delivery._append_log(f"{note} ({self.env.user.name})")
-
-    def action_open_issue(self):
-        self.ensure_one()
-        if len(self.issue_ids) > 1:
-            return {
-                "type": "ir.actions.act_window",
-                "name": _("Issued Customer Statements"),
-                "res_model": "taj.customer.statement.issue",
-                "domain": [("id", "in", self.issue_ids.ids)],
-                "view_mode": "list,form",
-            }
-        return {
-            "type": "ir.actions.act_window",
-            "res_model": "taj.customer.statement.issue",
-            "res_id": self.issue_id.id,
-            "view_mode": "form",
-        }

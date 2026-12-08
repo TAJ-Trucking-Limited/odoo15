@@ -3,8 +3,7 @@ import psycopg2
 
 from odoo import _, api, fields, models
 from odoo.exceptions import ValidationError
-
-from .res_partner import single_email
+from odoo.tools.mail import email_normalize
 
 
 class TajStatementSettings(models.Model):
@@ -81,7 +80,7 @@ class TajStatementSettings(models.Model):
     @api.constrains("email_from")
     def _check_email_from(self):
         for settings in self:
-            if settings.email_from and not single_email(settings.email_from):
+            if settings.email_from and not email_normalize(settings.email_from, strict=True):
                 raise ValidationError(_("The Customer Statement sender must be exactly one valid email address."))
 
     @api.model

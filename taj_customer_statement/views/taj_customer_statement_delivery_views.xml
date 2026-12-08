@@ -49,10 +49,6 @@
                     <field name="state" widget="statusbar" statusbar_visible="queued,sent"/>
                 </header>
                 <sheet>
-                    <div class="oe_button_box" name="button_box">
-                        <button name="action_open_issue" type="object" class="oe_stat_button"
-                                icon="fa-file-text-o" invisible="not issue_id" string="Issued Statement"/>
-                    </div>
                     <h1><field name="display_name"/></h1>
                     <div class="alert alert-warning" role="alert" invisible="not reason">
                         <field name="reason" nolabel="1"/>
@@ -63,7 +59,6 @@
                             <field name="company_id" groups="base.group_multi_company"/>
                             <field name="period_start"/>
                             <field name="period_end"/>
-                            <field name="issue_id" invisible="1"/>
                             <field name="issue_ids" widget="many2many_tags" options="{'no_create': True}"/>
                             <field name="currency_scope" string="Currency Scope"/>
                             <field name="delivery_type"/>
@@ -75,7 +70,7 @@
                             <field name="email_to"/>
                             <field name="email_cc"/>
                             <field name="attachment_ids" widget="many2many_binary"/>
-                            <field name="requested_by_id"/>
+                            <field name="create_uid" string="Requested By"/>
                             <field name="queued_at"/>
                             <field name="sent_at"/>
                             <field name="attempt_count"/>
@@ -114,15 +109,9 @@
                 <separator/>
                 <filter name="scheduled" string="Scheduled" domain="[('delivery_type', '=', 'scheduled')]"/>
                 <filter name="manual" string="Manual" domain="[('delivery_type', '=', 'manual')]"/>
-                <separator/>
-                <filter name="format_pdf" string="PDF" domain="[('report_format', '=', 'pdf')]"/>
-                <filter name="format_xlsx" string="Excel" domain="[('report_format', '=', 'xlsx')]"/>
-                <filter name="format_both" string="PDF and Excel" domain="[('report_format', '=', 'both')]"/>
                 <group>
                     <filter name="group_state" string="Status" context="{'group_by': 'state'}"/>
                     <filter name="group_partner" string="Customer" context="{'group_by': 'partner_id'}"/>
-                    <filter name="group_slot" string="Scheduled Time" context="{'group_by': 'scheduled_slot:month'}"/>
-                    <filter name="group_period" string="Period End" context="{'group_by': 'period_end'}"/>
                 </group>
             </search>
         </field>
@@ -154,20 +143,14 @@
                     <strong>Sending is blocked.</strong>
                     <field name="blocking_reason" nolabel="1"/>
                 </div>
-                <div class="alert alert-info" role="alert" invisible="not archived_notice">
-                    <field name="archived_notice" nolabel="1"/>
-                </div>
                 <group>
                     <group string="Statement">
                         <field name="statement_wizard_id" invisible="1"/>
-                        <field name="issue_id" invisible="1"/>
-                        <field name="sends_archived" invisible="1"/>
                         <field name="partner_id" readonly="1"/>
                         <field name="company_id" readonly="1" groups="base.group_multi_company"/>
                         <field name="period_start" readonly="1"/>
                         <field name="period_end" readonly="1"/>
                         <field name="currency_scope" string="Currency Scope"/>
-                        <field name="correction_of_id" readonly="1" invisible="not correction_of_id"/>
                     </group>
                     <group string="Email">
                         <field name="company_id" invisible="1"/>
@@ -183,21 +166,15 @@
                 </group>
                 <p class="text-muted">
                     To and CC start as the customer's configured contacts. Changing them applies to this email
-                    only, is recorded in the delivery log and is kept if the delivery is retried.
+                    only and is kept if the delivery is retried.
                 </p>
-                <p class="text-muted" invisible="sends_archived">
+                <p class="text-muted">
                     Sending issues a new statement reference (one per currency in per-currency mode),
                     archives the exact PDF and Excel files, and queues one email with each PDF attached.
                 </p>
-                <p class="text-muted" invisible="not sends_archived">
-                    Sending queues one email with the archived PDF of each statement attached.
-                    No new statement is issued.
-                </p>
                 <footer>
-                    <button name="action_send" string="Send" type="object" class="btn-primary"
-                            invisible="blocking_reason or not sends_archived"/>
                     <button name="action_send" string="Issue and Send" type="object" class="btn-primary"
-                            invisible="blocking_reason or sends_archived"/>
+                            invisible="blocking_reason"/>
                     <button string="Cancel" special="cancel" class="btn-secondary"/>
                 </footer>
             </form>
@@ -224,7 +201,6 @@
                     <field name="taj_statement_cc_ids" widget="many2many_tags"
                            domain="[('commercial_partner_id', '=', commercial_partner_id), ('email', '!=', False)]"
                            options="{'no_create': True}"/>
-                    <field name="taj_statement_last_delivery_id" readonly="1"/>
                 </group>
             </xpath>
         </field>

@@ -258,36 +258,19 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
             self.assertTrue(issue.with_context(bin_size=False).xlsx_file)
         self.assertEqual(number(usd.dataset["presentation"]["position"]["display"]["closing"]), 250)
         self.assertEqual(number(tzs.dataset["presentation"]["position"]["display"]["closing"]), 0)
-        with self.assertRaisesRegex(UserError, "already issued"):
-            self._issue_all(self._currency_wizard())
-
-    def test_issuing_all_currencies_only_adds_the_currencies_not_yet_issued(self):
-        self._april_fixture()
-        usd_issue = self._issue(self._currency_wizard(self.usd))
-        issues = self._issue_all(self._currency_wizard())
-        self.assertEqual(issues.currency_id, self.tzs)
-        self.assertNotEqual(issues, usd_issue)
-        everything = self.env["taj.customer.statement.issue"].search([("company_id", "=", self.company.id)])
-        self.assertEqual(everything.currency_id, self.usd | self.tzs)
-
-    def test_correction_wizards_follow_the_original_statement_mode(self):
-        self._april_fixture()
-        usd_issue = self._issue(self._currency_wizard(self.usd))
-        self.assertEqual(usd_issue.action_prepare_correction()["context"]["default_statement_mode"], "per_currency")
-        unified = self._currency_wizard()
-        unified.statement_mode = "unified"
-        unified_issue = self._issue(unified)
-        context = unified_issue.action_prepare_correction()["context"]
-        self.assertEqual(context["default_statement_mode"], "unified")
-        self.assertFalse(context["default_currency_id"])
+        # Issuing again is a new statement set with fresh references.
+        again = self._issue_all(self._currency_wizard())
+        self.assertEqual(len(again), 2)
+        self.assertFalse(again & issues)
+        self.assertFalse({issue.name for issue in again} & {issue.name for issue in issues})
 
     def test_scheduled_delivery_in_unified_mode_sends_the_unified_statement(self):
         self._april_fixture()
         self._enable_automation(statement_mode="unified")
         (delivery,) = self._run_cron()
         self.assertEqual(delivery.state, "queued")
-        self.assertFalse(delivery.issue_id.currency_id)
-        self.assertEqual(delivery.issue_id.currency_scope, "All Currencies")
+        self.assertFalse(delivery.issue_ids.currency_id)
+        self.assertEqual(delivery.issue_ids.currency_scope, "All Currencies")
 
     # ------------------------------------------------------------------
     # Manual email: one email, one attachment per currency
@@ -298,10 +281,8 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
         wizard = self._currency_wizard(user=self.accountant)
         sender, delivery = self._send_manual(wizard)
         self.assertEqual(sender.currency_scope, "One statement per currency")
-        self.assertTrue(sender.sends_archived is False)
         issues = delivery.issue_ids.sorted("name")
         self.assertEqual(issues.mapped("currency_id"), self.tzs | self.usd)
-        self.assertEqual(delivery.issue_id, issues[0])
         self.assertEqual(delivery.currency_scope, "TZS only, USD only")
         self.assertEqual(issues[0].delivery_ids, delivery)
         self.assertEqual(issues[1].delivery_ids, delivery)
@@ -312,10 +293,10 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
         for issue in issues:
             self.assertIn(issue.name, mails.subject)
         self.assertIn("Each attached statement covers one currency only", mails.body_html)
-        summary = {line["currency"]: line for line in delivery.currency_summary}
+        summary = {line["currency"]: line for line in delivery.currency_totals}
         self.assertEqual(set(summary), {"USD", "TZS"})
-        self.assertEqual(number(summary["USD"]["closing"]), 250)
-        self.assertEqual(number(summary["TZS"]["closing"]), 0)
+        self.assertEqual(number(summary["USD"]["display_closing"]), 250)
+        self.assertEqual(number(summary["TZS"]["display_closing"]), 0)
         self.assertEqual(delivery.state, "queued")
         # A known failure and its retry keep the same attachments and the same two statements.
         self._mail_outcome(delivery, "mail_smtp", "refused")
@@ -325,21 +306,18 @@ class TestCustomerStatementPerCurrency(delivery_tests.TestCustomerStatementDeliv
         self.assertEqual(len(delivery.sudo().mail_id.attachment_ids), 2)
         self.assertEqual(delivery.issue_ids, issues)
 
-    def test_sending_again_reuses_the_archived_statements_and_can_attach_excel(self):
+    def test_sending_again_issues_new_statements_and_can_attach_excel(self):
         self._april_fixture()
         _sender, first = self._send_manual(self._currency_wizard())
-        before = self.env["taj.customer.statement.issue"].search_count([("company_id", "=", self.company.id)])
-        sender, second = self._send_manual(self._currency_wizard(), attach_xlsx=True)
-        self.assertEqual(
-            self.env["taj.customer.statement.issue"].search_count([("company_id", "=", self.company.id)]), before,
-        )
-        self.assertEqual(second.issue_ids, first.issue_ids)
+        _sender, second = self._send_manual(self._currency_wizard(), attach_xlsx=True)
+        self.assertEqual(len(second.issue_ids), 2)
+        self.assertFalse(second.issue_ids & first.issue_ids)
         self.assertEqual(len(second.sudo().mail_id.attachment_ids), 4)
         self.assertEqual(
             sorted(second.sudo().mail_id.attachment_ids.mapped("name")),
             sorted(second.issue_ids.mapped("pdf_filename") + second.issue_ids.mapped("xlsx_filename")),
         )
-        self.assertEqual(first.issue_ids.delivery_ids, first | second)
+        self.assertEqual(second.report_format, "both")
 
     # ------------------------------------------------------------------
     # Export

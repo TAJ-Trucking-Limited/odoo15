@@ -527,7 +527,7 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
     # Audit
     # ------------------------------------------------------------------
 
-    def test_manual_exports_sends_and_retries_are_audited_on_the_customer(self):
+    def test_manual_exports_and_downloads_are_audited_but_sends_and_retries_are_not(self):
         self._april_fixture()
         self.assertFalse(self._notes(self.customer))
         wizard = self._currency_wizard(user=self.accountant)
@@ -543,16 +543,18 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
         self.assertEqual(message.author_id, self.accountant.partner_id)
         self.assertEqual(message.message_type, "notification")
         _sender, delivery = self._send_manual(self._currency_wizard())
-        self.assertIn(delivery.reference_summary + " to", " ".join(self._notes(self.customer)).replace("\n", " "))
-        self.assertIn("sent by email", " ".join(self._notes(self.customer)))
-        issue = delivery.issue_id
+        issue = delivery.issue_ids
         issue.with_user(self.accountant).action_download_pdf()
         issue.with_user(self.accountant).action_download_xlsx()
         self.assertIn("downloaded PDF", " ".join(self._notes(self.customer)))
         self.assertIn("downloaded Excel", " ".join(self._notes(self.customer)))
+        # Sends and retries are recorded in the delivery log, not on the customer.
         self._mail_outcome(delivery, "mail_smtp", "Connection refused")
         delivery.with_user(self.accountant).action_retry()
-        self.assertIn("retried", " ".join(self._notes(self.customer)))
+        notes = " ".join(self._notes(self.customer))
+        self.assertNotIn("sent by email", notes)
+        self.assertNotIn("retried", notes)
+        self.assertIn("queued by", delivery.log)
 
     # ------------------------------------------------------------------
     # Delivery History
@@ -577,4 +579,4 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
         for domain in filters.values():
             self.deliveries.search(ast.literal_eval(domain))
         self.assertEqual(self.deliveries.search(ast.literal_eval(filters["scheduled"])), run)
-        self.assertEqual(self.deliveries.search([("reference_summary", "ilike", run.issue_id.name)]), run)
+        self.assertEqual(self.deliveries.search([("reference_summary", "ilike", run.issue_ids[:1].name)]), run)

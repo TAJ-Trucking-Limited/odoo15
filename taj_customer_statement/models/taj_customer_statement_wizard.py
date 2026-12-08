@@ -4,8 +4,6 @@ from io import BytesIO
 import re
 import zipfile
 
-import psycopg2
-
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.tools.image import image_data_uri
@@ -48,7 +46,6 @@ class TajCustomerStatementWizard(models.TransientModel):
     warnings = fields.Text(string="Warnings", readonly=True)
     preview_html = fields.Html(string="Statement Preview", readonly=True)
     book_control_html = fields.Html(string="Accounting Control", readonly=True)
-    correction_of_id = fields.Many2one("taj.customer.statement.issue", readonly=True)
     download_file = fields.Binary(attachment=False, readonly=True)
     download_filename = fields.Char(readonly=True)
 
@@ -99,14 +96,12 @@ class TajCustomerStatementWizard(models.TransientModel):
     def _statement_scopes(self, statement=None):
         """One currency record per statement this wizard produces.
 
-        A selected currency, or a correction, gives one single-currency statement.
+        A selected currency gives one single-currency statement.
         Per-currency mode with All Currencies gives one per applicable currency,
         including opening-only currencies. An empty record stands for the unified
         statement that lists every currency.
         """
         self.ensure_one()
-        if self.correction_of_id:
-            return [self.correction_of_id.currency_id]
         if self.currency_id:
             return [self.currency_id]
         if self.statement_mode != "per_currency":
@@ -294,124 +289,35 @@ class TajCustomerStatementWizard(models.TransientModel):
             "target": "current",
         }
 
-    def _latest_archived_issue(self, currency=None):
-        """Latest archived issue for a currency scope of this wizard, or empty when none or when correcting.
-
-        ``currency`` defaults to the wizard's selection; an empty record is the unified scope.
-        A correction wizard always issues a new statement, so it has no archive to reuse.
-        """
-        self.ensure_one()
-        currency = self.currency_id if currency is None else currency
-        issues = self.env["taj.customer.statement.issue"]
-        if self.correction_of_id:
-            return issues
-        original = issues._find_original(
-            self.company_id.id, self.partner_id.commercial_partner_id.id,
-            self.period_start, self.period_end, currency.id,
-        )
-        return original._chain_latest() if original else original
-
-    def _check_issue_target(self, currency=None):
-        """Refuse an issue that would break the statement history rules.
-
-        There is one original statement per company, customer, period and currency
-        scope, and corrections form one linear chain that continues from its latest issue.
-        """
-        self.ensure_one()
-        currency = self.currency_id if currency is None else currency
-        correction_of = self.correction_of_id
-        if correction_of:
-            correction_of.check_access("read")
-            if (
-                correction_of.company_id != self.company_id
-                or correction_of.partner_id != self.partner_id.commercial_partner_id
-                or correction_of.period_start != self.period_start
-                or correction_of.period_end != self.period_end
-                or correction_of.currency_id != self.currency_id
-            ):
-                raise UserError(_(
-                    "A correction must use the original company, customer, period and currency scope."
-                ))
-            correction_of._check_latest_in_chain()
-            return
-        existing = self._latest_archived_issue(currency)
-        if existing:
-            raise UserError(_(
-                "A statement was already issued for %(customer)s, %(start)s to %(end)s, %(scope)s. "
-                "To issue updated figures, use Prepare Correction on the latest statement, %(latest)s.",
-                customer=self.partner_id.commercial_partner_id.display_name,
-                start=self.period_start, end=self.period_end,
-                scope=self.env["taj.customer.statement.presentation"].currency_scope_values(
-                    currency or None,
-                )["currency_scope"],
-                latest=existing.name,
-            ))
-
     def action_open_send(self):
         """Show the customer, period, scope and resolved recipients before sending.
 
-        When every statement of the scope already has an archived issue, the popup
-        sends those as they are. Otherwise sending issues the missing statements
-        (or the correction) first.
+        Sending issues a new statement for every scope, then queues the email.
         """
         self.ensure_one()
         self.check_access("read")
-        scopes = self._statement_scopes()
-        archived = self.env["taj.customer.statement.issue"]
-        for currency in scopes:
-            archived |= self._latest_archived_issue(currency)
-        complete = bool(scopes) and len(archived) == len(scopes)
-        if complete:
-            archived.check_access("read")
-        else:
-            for currency in scopes:
-                self._check_issue_target(currency)
-            if not scopes:
-                self._presentation_for_render()  # raises the "nothing to show" message
-            self._statement_for_render()
-        sender = self.env["taj.customer.statement.send"].create({
-            "statement_wizard_id": self.id,
-            "issue_id": archived.id if complete and len(archived) == 1 else False,
-            "issue_ids": [fields.Command.set(archived.ids if complete else [])],
-        })
+        statement = self._statement_for_render()
+        if not self._statement_scopes(statement):
+            self._presentation_for_render(statement)  # raises the "nothing to show" message
+        sender = self.env["taj.customer.statement.send"].create({"statement_wizard_id": self.id})
         return sender._action_open()
 
-    def _issues_to_deliver(self):
-        """The latest archived issue of every statement scope, issuing the missing ones first."""
-        self.ensure_one()
-        statement = self._statement_for_render()
-        scopes = self._statement_scopes(statement)
-        if self.correction_of_id or len(scopes) <= 1:
-            return self._issue_statements(statement)
-        if any(not self._latest_archived_issue(currency) for currency in scopes):
-            self._issue_statements(statement)
-        issues = self.env["taj.customer.statement.issue"]
-        for currency in scopes:
-            issues |= self._latest_archived_issue(currency)
-        return issues
-
     def _issue_statements(self, statement=None):
-        """Issue and archive this wizard's statements and return the newly issued ones.
+        """Issue and archive this wizard's statements and return them.
 
         Per-currency mode with All Currencies issues one statement per applicable
-        currency that has none yet, all sharing one sequence number and each
-        reference ending in its currency code.
+        currency, all sharing one sequence number and each reference ending in its
+        currency code.
         """
         self.ensure_one()
         statement = statement if statement is not None else self._statement_for_render()
         scopes = self._statement_scopes(statement)
         if not scopes:
             self._presentation_for_render(statement)  # raises the "nothing to show" message
-        if len(scopes) == 1:
-            return self._issue_statement(statement, currency=scopes[0])
-        existing = [self._latest_archived_issue(currency) for currency in scopes]
-        if all(existing):
-            self._check_issue_target(scopes[0])  # explains that these were already issued
         number = self._next_statement_number()
         issues = self.env["taj.customer.statement.issue"]
-        for currency, archived in zip(scopes, existing):
-            if not archived:
-                issues |= self._issue_statement(statement, currency=currency, number=number)
+        for currency in scopes:
+            issues |= self._issue_statement(statement, currency=currency, number=number)
         return issues
 
     def _next_statement_number(self):
@@ -429,9 +335,7 @@ class TajCustomerStatementWizard(models.TransientModel):
         """
         self.ensure_one()
         currency = self.currency_id if currency is None else currency
-        self._check_issue_target(currency)
         statement = statement if statement is not None else self._statement_for_render()
-        correction_of = self.correction_of_id
 
         reference = number or self._next_statement_number()
         if currency:
@@ -443,49 +347,39 @@ class TajCustomerStatementWizard(models.TransientModel):
             "reference": reference,
             "is_draft": False,
         }
-        issues = self.env["taj.customer.statement.issue"]
         # Access and scope are checked by the report service before this
         # narrow write. Users can read issued records and cannot alter them.
-        try:
-            with self.env.cr.savepoint():
-                issue = issues.sudo().create({
-                    "name": reference,
-                    "company_id": statement["company_id"],
-                    "partner_id": statement["customer_id"],
-                    "period_start": statement["period_start"],
-                    "period_end": statement["period_end"],
-                    "issued_at": fields.Datetime.now(),
-                    "issued_by_id": self.env.uid,
-                    "correction_of_id": correction_of.id,
-                    "currency_id": currency.id,
-                    "dataset": {
-                        "statement": statement,
-                        "presentation": presentation,
-                        "currency_scope": {
-                            "currency_id": currency.id or None,
-                            "currency": currency.name or None,
-                            "label": presentation["currency_scope"],
-                        },
-                    },
-                })
-                reports = self.env["ir.actions.report"]
-                pdf, pdf_type = reports._render_qweb_pdf(
-                    "taj_customer_statement.action_report_statement_issue_pdf", res_ids=issue.ids,
-                )
-                xlsx, xlsx_type = reports._render_xlsx(
-                    "taj_customer_statement.action_report_statement_issue_xlsx", issue.ids, data=None,
-                )
-                if pdf_type != "pdf" or not pdf.startswith(b"%PDF") or xlsx_type != "xlsx" or not xlsx.startswith(b"PK"):
-                    raise UserError(_("Both the PDF and Excel files must be available to issue a statement."))
-                filename = reference.replace("/", "-")
-                issue.write({
-                    "pdf_file": b64encode(pdf),
-                    "xlsx_file": b64encode(xlsx),
-                    "pdf_filename": f"{filename}.pdf",
-                    "xlsx_filename": f"{filename}.xlsx",
-                })
-        except psycopg2.IntegrityError:
-            # A concurrent run won the race for this scope or chain: explain it plainly.
-            self._check_issue_target(currency)
-            raise
+        issue = self.env["taj.customer.statement.issue"].sudo().create({
+            "name": reference,
+            "company_id": statement["company_id"],
+            "partner_id": statement["customer_id"],
+            "period_start": statement["period_start"],
+            "period_end": statement["period_end"],
+            "currency_id": currency.id,
+            "dataset": {
+                "statement": statement,
+                "presentation": presentation,
+                "currency_scope": {
+                    "currency_id": currency.id or None,
+                    "currency": currency.name or None,
+                    "label": presentation["currency_scope"],
+                },
+            },
+        })
+        reports = self.env["ir.actions.report"]
+        pdf, pdf_type = reports._render_qweb_pdf(
+            "taj_customer_statement.action_report_statement_issue_pdf", res_ids=issue.ids,
+        )
+        xlsx, xlsx_type = reports._render_xlsx(
+            "taj_customer_statement.action_report_statement_issue_xlsx", issue.ids, data=None,
+        )
+        if pdf_type != "pdf" or not pdf.startswith(b"%PDF") or xlsx_type != "xlsx" or not xlsx.startswith(b"PK"):
+            raise UserError(_("Both the PDF and Excel files must be available to issue a statement."))
+        filename = reference.replace("/", "-")
+        issue.write({
+            "pdf_file": b64encode(pdf),
+            "xlsx_file": b64encode(xlsx),
+            "pdf_filename": f"{filename}.pdf",
+            "xlsx_filename": f"{filename}.xlsx",
+        })
         return issue.sudo(False)

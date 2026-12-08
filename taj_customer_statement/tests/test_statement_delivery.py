@@ -16,8 +16,7 @@ from odoo import Command, SUPERUSER_ID, fields
 from odoo.exceptions import AccessError, UserError
 from odoo.tests import tagged
 from odoo.tests.common import new_test_user
-from odoo.tools import html2plaintext, mute_logger
-from odoo.tools.misc import format_date
+from odoo.tools import mute_logger
 
 from . import test_statement_output as output_tests
 
@@ -104,11 +103,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
             action = (wizard or self._currency_wizard()).action_issue()
         return self.env["taj.customer.statement.issue"].browse(action["res_id"])
-
-    def _correction_wizard(self, issue):
-        wizard = self._currency_wizard(issue.currency_id)
-        wizard.correction_of_id = issue
-        return wizard
 
     def _mail_outcome(self, delivery, failure_type=None, reason=False):
         delivered = [] if failure_type else ["billing@customer.example"]
@@ -225,7 +219,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             self.assertIn("Single-currency statement", output)
         self.assertIn("Currency scope", shared)
 
-    def test_filtered_issue_archives_its_scope_and_corrections_keep_it(self):
+    def test_filtered_issue_archives_its_scope(self):
         self._april_fixture()
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
             usd_issue = self.env["taj.customer.statement.issue"].browse(
@@ -244,19 +238,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertFalse(all_issue.currency_id)
         self.assertEqual(all_issue.currency_scope, "All Currencies")
         self.assertFalse(all_issue.name.endswith("-USD"))
-        self.assertEqual(
-            usd_issue.action_prepare_correction()["context"]["default_currency_id"], self.usd.id,
-        )
-        wrong_scope = self._currency_wizard()
-        wrong_scope.correction_of_id = usd_issue
-        with self.assertRaisesRegex(UserError, "currency scope"):
-            wrong_scope.action_issue()
-        same_scope = self._currency_wizard(self.usd)
-        same_scope.correction_of_id = usd_issue
-        with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            correction = usd_issue.browse(same_scope.action_issue()["res_id"])
-        self.assertEqual(correction.currency_scope, "USD only")
-        self.assertTrue(correction.name.endswith("-USD"))
 
     # ------------------------------------------------------------------
     # Manual email
@@ -274,30 +255,28 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(delivery.state, "queued")
         self.assertEqual(delivery.delivery_type, "manual")
         self.assertEqual(delivery.currency_scope, "USD only")
-        self.assertEqual(delivery.requested_by_id, self.accountant)
+        self.assertEqual(delivery.create_uid, self.accountant)
         self.assertEqual((sender.to_partner_id, sender.cc_partner_ids), (self.billing, self.cc_contact))
-        self.assertNotIn("Recipients overridden", delivery.log)
         mail = delivery.sudo().mail_id
         self.assertEqual(mail.state, "outgoing")
         self.assertEqual(mail.email_to, sender.email_to)
         self.assertEqual(mail.email_cc, sender.email_cc)
         self.assertEqual(mail.email_from, sender.email_from)
         self.assertFalse(mail.recipient_ids)
-        self.assertEqual(mail.attachment_ids.mapped("name"), [delivery.issue_id.pdf_filename])
-        self.assertIn(delivery.issue_id.name, mail.subject)
+        self.assertEqual(mail.attachment_ids.mapped("name"), [delivery.issue_ids.pdf_filename])
+        self.assertIn(delivery.issue_ids.name, mail.subject)
         self.assertIn("USD only", mail.body_html)
-        self.assertEqual(delivery.issue_id.delivery_ids, delivery)
-        self.assertTrue(delivery.issue_id.with_context(bin_size=False).xlsx_file)
+        self.assertEqual(delivery.issue_ids.delivery_ids, delivery)
+        self.assertTrue(delivery.issue_ids.with_context(bin_size=False).xlsx_file)
         self._mail_outcome(delivery)
         self.assertEqual(delivery.state, "sent")
         self.assertTrue(delivery.sent_at)
-        self.assertEqual(self.customer.with_user(self.accountant).taj_statement_last_delivery_id, delivery)
 
     def test_manual_send_can_attach_excel(self):
         self._april_fixture()
         _sender, delivery = self._send_manual(self._currency_wizard(), attach_xlsx=True)
         names = delivery.sudo().mail_id.attachment_ids.mapped("name")
-        self.assertEqual(sorted(names), sorted([delivery.issue_id.pdf_filename, delivery.issue_id.xlsx_filename]))
+        self.assertEqual(sorted(names), sorted([delivery.issue_ids.pdf_filename, delivery.issue_ids.xlsx_filename]))
         self.assertEqual(delivery.currency_scope, "All Currencies")
 
     def _contact(self, name, email, parent=None):
@@ -309,7 +288,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         wizard = wizard or self._currency_wizard()
         return self.env["taj.customer.statement.send"].browse(wizard.action_open_send()["res_id"])
 
-    def test_authorized_to_and_cc_override_is_used_logged_and_kept_on_retry(self):
+    def test_authorized_to_and_cc_override_is_used_and_kept_on_retry(self):
         self._april_fixture()
         accounts = self._contact("Fixture Accounts", "accounts@customer.example")
         ops = self._contact("Fixture Ops", "ops@customer.example")
@@ -324,8 +303,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         mail = delivery.sudo().mail_id
         self.assertEqual((mail.email_to, mail.email_cc), (to_text, cc_text))
         self.assertEqual((delivery.email_to, delivery.email_cc), (to_text, cc_text))
-        self.assertIn(f"Recipients overridden by {self.env.user.name}: To {to_text}, CC {cc_text}", delivery.log)
-        self.assertIn("configured: To \"Fixture Billing\"", delivery.log)
         # A retry keeps the original recipients, not the customer's settings today; the sender is re-read.
         self._mail_outcome(delivery, "mail_smtp", "Connection refused")
         self.customer.taj_statement_cc_ids = False
@@ -336,7 +313,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual((retried.email_to, retried.email_cc), (to_text, cc_text))
         self.assertIn("new-statements@taj.example", retried.email_from)
         self.assertEqual((delivery.email_to, delivery.email_cc), (to_text, cc_text))
-        self.assertEqual(delivery.log.count("Recipients overridden"), 1)
 
     def test_override_with_another_customers_or_emailless_contact_is_refused(self):
         self._april_fixture()
@@ -393,7 +369,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         issues = self.env["taj.customer.statement.issue"]
         wizard = self._currency_wizard()
         self.billing.type = "contact"
-        sender = self.env["taj.customer.statement.send"].browse(wizard.action_open_send()["res_id"])
+        sender = self._open_sender(wizard)
         self.assertIn("no billing contact", sender.blocking_reason)
         with self.assertRaisesRegex(UserError, "no billing contact"):
             sender.action_send()
@@ -402,13 +378,13 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             "name": "Second Billing", "parent_id": self.customer.id, "type": "invoice",
             "email": "second@customer.example",
         })
-        sender.invalidate_recordset()
+        sender = self._open_sender(wizard)
         self.assertIn("several Invoice Address contacts", sender.blocking_reason)
         with self.assertRaises(UserError):
             sender.action_send()
         self.customer.taj_statement_billing_id = self.billing
         self._settings().email_from = False
-        sender.invalidate_recordset()
+        sender = self._open_sender(wizard)
         self.assertIn("no Customer Statement sender", sender.blocking_reason)
         with self.assertRaises(UserError):
             sender.action_send()
@@ -435,14 +411,14 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         _sender, delivery = self._send_manual(self._currency_wizard(), attach_xlsx=True)
         first_mail = delivery.sudo().mail_id
         files = delivery.attachment_ids
-        issue = delivery.issue_id
+        issue = delivery.issue_ids
         self._mail_outcome(delivery, "mail_smtp", "Connection refused")
         self.assertEqual(delivery.state, "failed")
         self.assertEqual(delivery.reason, "Connection refused")
         delivery.with_user(self.accountant).action_retry()
         self.assertEqual(delivery.state, "queued")
         self.assertEqual(delivery.attempt_count, 2)
-        self.assertEqual(delivery.issue_id, issue)
+        self.assertEqual(delivery.issue_ids, issue)
         self.assertEqual(delivery.attachment_ids, files)
         self.assertNotEqual(delivery.sudo().mail_id, first_mail)
         self.assertEqual(delivery.sudo().mail_id.attachment_ids, files)
@@ -514,7 +490,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(len(delivery), 1)
         self.assertEqual(delivery.state, "queued")
         self.assertEqual((delivery.period_start, delivery.period_end), (date(2026, 4, 1), date(2026, 4, 30)))
-        issue = delivery.issue_id
+        issue = delivery.issue_ids
         self.assertFalse(issue.currency_id)
         self.assertEqual(issue.currency_scope, "All Currencies")
         positions = {row["currency"]: row for row in issue.dataset["presentation"]["currency_positions"]}
@@ -533,7 +509,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self._enable_automation()
         delivery = self._run_cron()
         self.assertEqual(delivery.state, "queued")
-        self.assertTrue(delivery.issue_id)
+        self.assertTrue(delivery.issue_ids)
 
     def test_zero_and_credit_only_customers_are_skipped(self):
         self._post(date(2026, 4, 10), self.tzs, [(-5_000, -5_000, False)])
@@ -542,7 +518,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         delivery = self._run_cron()
         self.assertEqual(delivery.state, "skipped")
         self.assertIn("minimum positive balance", delivery.reason)
-        self.assertFalse(delivery.issue_id)
+        self.assertFalse(delivery.issue_ids)
         self.assertFalse(delivery.mail_id)
 
     def test_scheduled_missing_billing_contact_fails_with_reason(self):
@@ -552,7 +528,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         delivery = self._run_cron()
         self.assertEqual(delivery.state, "failed")
         self.assertIn("no billing contact", delivery.reason)
-        self.assertFalse(delivery.issue_id)
+        self.assertFalse(delivery.issue_ids)
 
     def test_duplicate_scheduled_runs_send_once(self):
         self._april_fixture()
@@ -590,157 +566,28 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             delivery = self._run_cron()
         self.assertEqual(delivery.state, "failed")
         self.assertIn("Archive unavailable", delivery.reason)
-        self.assertFalse(delivery.issue_id)
+        self.assertFalse(delivery.issue_ids)
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
             delivery.action_retry()
         self.assertEqual(delivery.state, "queued")
-        self.assertTrue(delivery.issue_id)
+        self.assertTrue(delivery.issue_ids)
 
     # ------------------------------------------------------------------
-    # One statement per scope, linear corrections and sending an archive
+    # Every send and every scheduled run issues a new statement
     # ------------------------------------------------------------------
 
-    def test_one_original_per_scope_and_a_linear_correction_chain(self):
-        self._april_fixture()
-        issues = self.env["taj.customer.statement.issue"]
-        original = self._issue()
-        with self.assertRaisesRegex(UserError, "Prepare Correction"):
-            self._currency_wizard().action_issue()
-        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 1)
-        # Another currency scope is a different statement.
-        usd_issue = self._issue(self._currency_wizard(self.usd))
-        self.assertNotEqual(usd_issue, original)
-        # The database refuses a second original even when the code check is bypassed.
-        with mute_logger("odoo.sql_db"), self.assertRaises(psycopg2.IntegrityError), self.env.cr.savepoint():
-            original.sudo().copy({"name": "CS/DUPLICATE-ORIGINAL"})
-
-        first = self._issue(self._correction_wizard(original))
-        self.assertEqual(first.correction_of_id, original)
-        with self.assertRaisesRegex(UserError, f"already corrected.*latest statement in its chain, {first.name}"):
-            self._correction_wizard(original).action_issue()
-        with mute_logger("odoo.sql_db"), self.assertRaises(psycopg2.IntegrityError), self.env.cr.savepoint():
-            first.sudo().copy({"name": "CS/DUPLICATE-CORRECTION"})
-        second = self._issue(self._correction_wizard(first))
-        self.assertEqual(second.correction_of_id, first)
-        self.assertEqual((original.is_latest, first.is_latest, second.is_latest), (False, False, True))
-        self.assertEqual(original._chain_latest(), second)
-        self.assertEqual(issues._find_original(
-            self.company.id, self.customer.id, "2026-04-01", "2026-04-30",
-        ), original)
-        with self.assertRaisesRegex(UserError, second.name):
-            original.action_prepare_correction()
-        self.assertEqual(
-            second.action_prepare_correction()["context"]["default_correction_of_id"], second.id,
-        )
-        # A correction wizard must still match the scope of the issue it corrects.
-        wrong = self._currency_wizard(self.usd)
-        wrong.correction_of_id = second
-        with self.assertRaisesRegex(UserError, "currency scope"):
-            wrong.action_issue()
-
-    def test_manual_send_with_an_existing_issue_sends_it_without_a_new_issue(self):
+    def test_every_send_and_scheduled_run_issues_a_new_statement(self):
         self._april_fixture()
         issues = self.env["taj.customer.statement.issue"]
         _sender, first = self._send_manual(self._currency_wizard())
-        issue = first.issue_id
-        self._post(date(2026, 4, 29), self.usd, [(25_000, 10, date(2026, 5, 29))])
-        wizard = self._currency_wizard()
-        sender = self.env["taj.customer.statement.send"].browse(wizard.action_open_send()["res_id"])
-        self.assertEqual(sender.issue_id, issue)
-        issued_on = format_date(self.env, fields.Datetime.context_timestamp(sender, issue.issued_at).date())
-        self.assertEqual(
-            sender.archived_notice,
-            f"Sends archived statement {issue.name} issued {issued_on}; "
-            "to send updated figures, prepare a correction first.",
-        )
-        stale = self.env["taj.customer.statement.send"].create({"issue_id": issue.id})
-        with patch.object(self.report_class, "_render_qweb_pdf", return_value=(b"%PDF-1.4 new", "pdf")):
-            result = sender.action_send()
-        second = self.env["taj.customer.statement.delivery"].browse(result["res_id"])
-        self.assertEqual(second.issue_id, issue)
-        self.assertEqual(second.delivery_type, "manual")
-        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 1)
-        self.assertEqual(second.sudo().mail_id.attachment_ids.mapped("name"), [issue.pdf_filename])
-        self.assertEqual(issue.delivery_ids, first | second)
-        with self.assertRaisesRegex(UserError, "Prepare Correction"):
-            self._currency_wizard().action_issue()
-
-        # A correction is issued, then sent; later sends use the correction.
-        correction_wizard = self._correction_wizard(issue)
-        correction_sender = self.env["taj.customer.statement.send"].browse(
-            correction_wizard.action_open_send()["res_id"],
-        )
-        self.assertFalse(correction_sender.issue_id)
-        self.assertFalse(correction_sender.archived_notice)
-        with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            result = correction_sender.action_send()
-        correction = self.env["taj.customer.statement.delivery"].browse(result["res_id"]).issue_id
-        self.assertEqual(correction.correction_of_id, issue)
-        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 2)
-        later = self.env["taj.customer.statement.send"].browse(
-            self._currency_wizard().action_open_send()["res_id"],
-        )
-        self.assertEqual(later.issue_id, correction)
-        with self.assertRaisesRegex(UserError, f"corrected by {correction.name}"):
-            stale.action_send()
-        with self.assertRaisesRegex(UserError, "already corrected"):
-            self._correction_wizard(issue).action_open_send()
-
-    def test_send_by_email_on_the_latest_issue_sends_the_archived_files(self):
-        self._april_fixture()
-        issues = self.env["taj.customer.statement.issue"]
-        original = self._issue()
-        arch = issues.get_view(view_type="form")["arch"]
-        self.assertIn("action_send_by_email", arch)
-        action = original.with_user(self.accountant).action_send_by_email()
-        sender = self.env["taj.customer.statement.send"].with_user(self.accountant).browse(action["res_id"])
-        self.assertEqual(action["target"], "new")
-        self.assertEqual(sender.issue_id, original)
-        self.assertFalse(sender.statement_wizard_id)
-        self.assertEqual(sender.partner_id, self.customer)
-        self.assertEqual(sender.currency_scope, "All Currencies")
-        self.assertIn(original.name, sender.archived_notice)
-        sender.attach_xlsx = True
-        result = sender.action_send()
-        delivery = self.env["taj.customer.statement.delivery"].browse(result["res_id"])
-        self.assertEqual(delivery.issue_id, original)
-        self.assertEqual(delivery.requested_by_id, self.accountant)
-        self.assertEqual(
-            sorted(delivery.sudo().mail_id.attachment_ids.mapped("name")),
-            sorted([original.pdf_filename, original.xlsx_filename]),
-        )
-        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 1)
-        with self.assertRaises(AccessError):
-            original.with_user(self.outsider).action_send_by_email()
-        correction = self._issue(self._correction_wizard(original))
-        with self.assertRaisesRegex(UserError, f"corrected by {correction.name}"):
-            original.action_send_by_email()
-        self.assertTrue(correction.action_send_by_email()["res_id"])
-
-    def test_scheduled_run_sends_the_existing_issue_instead_of_issuing(self):
-        self._april_fixture()
-        issues = self.env["taj.customer.statement.issue"]
-        original = self._issue()
-        self._enable_automation()
-        delivery = self._run_cron()
-        self.assertEqual(delivery.state, "queued")
-        self.assertEqual(delivery.issue_id, original)
-        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 1)
-        self.assertIn("already exists for this period", delivery.log)
-        self.assertIn(original.name, delivery.log)
-        self.assertEqual(delivery.mail_id.attachment_ids.mapped("name"), [original.pdf_filename])
-
-    def test_scheduled_run_sends_the_latest_issue_of_the_chain(self):
-        self._april_fixture()
-        issues = self.env["taj.customer.statement.issue"]
-        original = self._issue()
-        correction = self._issue(self._correction_wizard(original))
-        self._enable_automation()
-        delivery = self._run_cron()
-        self.assertEqual(delivery.issue_id, correction)
-        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 2)
-        self.assertIn(correction.name, delivery.log)
-        self.assertEqual(delivery.mail_id.attachment_ids.mapped("name"), [correction.pdf_filename])
+        _sender, second = self._send_manual(self._currency_wizard())
+        self.assertNotEqual(first.issue_ids.name, second.issue_ids.name)
+        self._enable_automation(statement_mode="unified")
+        scheduled = self._run_cron()
+        self.assertEqual(scheduled.state, "queued")
+        self.assertEqual(issues.search_count([("partner_id", "=", self.customer.id)]), 3)
+        self.assertNotIn(scheduled.issue_ids, first.issue_ids | second.issue_ids)
+        self.assertEqual(scheduled.mail_id.attachment_ids.mapped("name"), [scheduled.issue_ids.pdf_filename])
 
     # ------------------------------------------------------------------
     # Scheduled job as ir.cron runs it
@@ -765,8 +612,8 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             ("company_id", "=", self.company.id), ("delivery_type", "=", "scheduled"),
         ])
         self.assertEqual(delivery.state, "queued", delivery.reason)
-        self.assertEqual(delivery.issue_id.issued_by_id.id, SUPERUSER_ID)
-        self.assertEqual(delivery.requested_by_id.id, SUPERUSER_ID)
+        self.assertEqual(delivery.issue_ids.create_uid.id, SUPERUSER_ID)
+        self.assertEqual(delivery.create_uid.id, SUPERUSER_ID)
         self.assertTrue(delivery.mail_id)
 
     # ------------------------------------------------------------------
@@ -844,4 +691,3 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         for value in tracked:
             message = value.mail_message_id
             self.assertEqual(message.author_id, editor.partner_id)
-            self.assertIn(self.company.name, html2plaintext(message.body))

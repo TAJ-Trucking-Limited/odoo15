@@ -30,7 +30,6 @@ _logger = logging.getLogger(__name__)
 FIRST_RUN_GRACE = timedelta(days=1)
 # After an outage, older missed slots are logged as skipped runs back this far.
 MISSED_LOOKBACK = timedelta(days=35)
-MAX_SLOTS_PER_TICK = 100
 
 
 class TajCustomerStatementDispatch(models.Model):
@@ -52,12 +51,11 @@ class TajCustomerStatementDispatch(models.Model):
     @api.model
     def _dispatch_company(self, company, now):
         settings = self.env["taj.statement.settings"]._get_for_company(company)
-        if settings.emergency_stop:
-            # The emergency stop suspends everything: nothing is claimed, and mail that
-            # was queued but not yet sent is withdrawn.
-            self._cancel_unsent(company)
-            return
+        # The emergency stop suspends everything: nothing is claimed, and mail that
+        # was queued but not yet sent is withdrawn.
         self._cancel_unsent(company)
+        if settings.emergency_stop:
+            return
         self._retry_due(company, now)
         rules = self.env["taj.statement.rule"].sudo()
         for partner in rules._taj_statement_scheduled_partners(company):
@@ -89,7 +87,7 @@ class TajCustomerStatementDispatch(models.Model):
             ))
         run = self._claim_run(company, partner, outcome, latest)
         if run:
-            run._run_claimed(now)
+            run._run_claimed(now, outcome)
         rule = outcome["rule"]
         if outcome["source"] == "custom":
             rule.write({"last_run_at": latest, "next_run_at": next_slot(config, max(now, latest))})
@@ -103,13 +101,12 @@ class TajCustomerStatementDispatch(models.Model):
         ], order="scheduled_slot desc", limit=1).scheduled_slot
         cursor = max(last, now - MISSED_LOOKBACK) if last else now - FIRST_RUN_GRACE
         slots = []
-        while len(slots) < MAX_SLOTS_PER_TICK:
+        while True:
             slot = next_slot(config, cursor)
             if not slot or slot > now:
-                break
+                return slots
             slots.append(slot)
             cursor = slot
-        return slots
 
     # ------------------------------------------------------------------
     # Claiming
@@ -146,7 +143,6 @@ class TajCustomerStatementDispatch(models.Model):
                     "delivery_type": "scheduled", "scheduled_slot": slot,
                     "state": state, "reason": reason,
                     "config_snapshot": {**config, "source": outcome["source"], "rule_id": outcome["rule"].id},
-                    "requested_by_id": self.env.uid,
                 })
         except psycopg2.IntegrityError:
             return self.browse()
@@ -158,9 +154,10 @@ class TajCustomerStatementDispatch(models.Model):
     # Processing one claimed run
     # ------------------------------------------------------------------
 
-    def _run_claimed(self, now=None):
+    def _run_claimed(self, now=None, effective=None):
         """Process a claimed run so that its failure never stops the other customers.
 
+        ``effective`` is the customer's effective rule when the caller just resolved it.
         A refusal that a person has to fix (UserError, such as a missing sequence) fails
         the run at once. Any other error may pass, so the run waits and retries.
         """
@@ -169,25 +166,25 @@ class TajCustomerStatementDispatch(models.Model):
         now = now or fields.Datetime.now()
         try:
             with self.env.cr.savepoint():
-                delivery._process_scheduled(now)
+                delivery._process_scheduled(now, effective)
         except UserError as error:
             _logger.warning("Scheduled Customer Statement for partner %s failed: %s", delivery.partner_id.id, error)
-            delivery._fail(_("Could not issue or queue: %s", error))
+            delivery._close("failed", _("Could not issue or queue: %s", error))
         except Exception as error:  # noqa: BLE001
             _logger.exception("Scheduled Customer Statement failed for partner %s.", delivery.partner_id.id)
             delivery._schedule_retry(_("Could not issue or queue: %s", error), now)
         return delivery
 
-    def _process_scheduled(self, now=None):
+    def _process_scheduled(self, now=None, effective=None):
         """Evaluate, issue and queue one scheduled run. A run that sends nothing records why."""
         self.ensure_one()
         delivery = self.sudo()
         now = now or fields.Datetime.now()
         company, partner = delivery.company_id, delivery.partner_id
         rules = self.env["taj.statement.rule"].sudo()
-        effective = rules._taj_statement_effective_rule(partner, company)
+        effective = effective or rules._taj_statement_effective_rule(partner, company)
         if not effective["send"]:
-            return delivery._skip(effective["reason"])
+            return delivery._close("skipped", effective["reason"])
         config = effective["config"]
         delivery.config_snapshot = {**config, "source": effective["source"], "rule_id": effective["rule"].id}
 
@@ -200,65 +197,44 @@ class TajCustomerStatementDispatch(models.Model):
         })
         statement = wizard._generate_statement()
         if not statement.get("can_issue"):
-            return delivery._skip(_("The statement has scope warnings and needs Accounting review."))
+            return delivery._close("skipped", _("The statement has scope warnings and needs Accounting review."))
         scopes = wizard._statement_scopes(statement)
         if not scopes:
-            return delivery._skip(_("The customer has no receivable balance or activity for this period."))
+            return delivery._close("skipped", _("The customer has no receivable balance or activity for this period."))
 
-        # One statement per scope. An archived statement of the same period is sent as it
-        # is, so the figures the conditions see are the ones the customer receives.
-        archived = {currency: wizard._latest_archived_issue(currency) for currency in scopes}
+        # One statement per scope.
         evaluation = []
         for currency in scopes:
-            source = archived[currency].dataset["statement"] if archived[currency] else statement
-            passed, why = delivery._check_conditions(currency, source, config)
-            evaluation.append((currency, source, passed, why))
+            passed, why = delivery._check_conditions(currency, statement, config)
+            evaluation.append((currency, statement, passed, why))
         delivery.currency_totals = delivery._currency_totals(evaluation)
         qualifying = [currency for currency, _source, passed, _why in evaluation if passed]
         if not qualifying:
-            return delivery._skip(_("No statement meets the send conditions: %s", "; ".join(
+            return delivery._close("skipped", _("No statement meets the send conditions: %s", "; ".join(
                 why for _currency, _source, passed, why in evaluation if not passed
             )))
 
         recipients = partner._taj_statement_scheduled_recipients(company, effective["rule"])
         if recipients["errors"]:
             # Flagged, not guessed: this customer fails with the reason, the others carry on.
-            return delivery._fail("\n".join(recipients["errors"]))
+            return delivery._close("failed", "\n".join(recipients["errors"]))
 
         issues = self.env["taj.customer.statement.issue"]
-        number = False
-        notes = []
+        number = wizard._next_statement_number()
         for currency in qualifying:
-            if archived[currency]:
-                issues |= archived[currency]
-                notes.append(_(
-                    "Statement %(ref)s already exists for this period; the latest issue of its chain "
-                    "was sent as it is and no new statement was issued.", ref=archived[currency].name,
-                ))
-                _logger.info(
-                    "Scheduled Customer Statement for partner %s reuses issue %s.", partner.id, archived[currency].id,
-                )
-                continue
-            number = number or wizard._next_statement_number()
             issues |= wizard._issue_statement(statement, currency=currency, number=number)
 
         # Recheck just before queueing: a stop or a rule change since this run started wins.
         effective = rules._taj_statement_effective_rule(partner, company)
         if not effective["send"]:
-            return delivery._cancel(effective["reason"])
+            return delivery._close("cancelled", effective["reason"])
 
-        fmt = config["report_format"]
         delivery.write({
             "issue_ids": [Command.set(issues.ids)],
-            "attach_pdf": fmt in ("pdf", "both"),
-            "attach_xlsx": fmt in ("xlsx", "both"),
+            "report_format": config["report_format"],
             "currency_totals": delivery._currency_totals(evaluation, issues),
         })
         delivery._queue_mail(recipients)
-        for note in notes:
-            delivery._append_log(note)
-        if recipients["override_note"]:
-            delivery._append_log(recipients["override_note"])
         all_currencies = _("All Currencies")
         delivery._append_log(_(
             "Qualifying statements: %s.", ", ".join(currency.name or all_currencies for currency in qualifying),
@@ -320,6 +296,7 @@ class TajCustomerStatementDispatch(models.Model):
                     "credit": position["credits"], "closing": position["closing"],
                     "overdue": position["gross_overdue"],
                     "display_closing": presenter_text(position["closing"], position["currency_id"]),
+                    "display_overdue": presenter_text(position["gross_overdue"], position["currency_id"]),
                     "qualified": passed, "reason": why or False,
                     "reference": references.get(currency.id) if currency else unified_reference,
                 })
@@ -329,26 +306,23 @@ class TajCustomerStatementDispatch(models.Model):
     # Outcomes without a mail
     # ------------------------------------------------------------------
 
-    def _skip(self, reason):
-        """The run has nothing to send. Its slot still counts as processed."""
-        self.sudo().write({"state": "skipped", "reason": reason, "next_attempt_at": False})
-        self._append_log(_("Skipped: %s", reason))
-        return self
+    def _close(self, state, reason):
+        """End a run without a sent mail: skipped, failed or cancelled, and say why.
 
-    def _fail(self, reason):
-        self.sudo().write({"state": "failed", "reason": reason, "next_attempt_at": False})
-        self._append_log(_("Failed: %s", reason))
-        return self
-
-    def _cancel(self, reason):
-        """Stop a run that has not been sent. Its queued email, if still unsent, is withdrawn."""
+        A skipped run still counts as a processed slot. A cancelled run withdraws its
+        queued email while it is unsent.
+        """
         for delivery in self.sudo():
             mail = delivery.mail_id
-            delivery.write({"state": "cancelled", "reason": reason, "next_attempt_at": False})
+            delivery.write({"state": state, "reason": reason, "next_attempt_at": False})
             # The run is marked first, so the lost-mail check does not flag the withdrawn email.
-            if mail and mail.state == "outgoing":
+            if state == "cancelled" and mail.state == "outgoing":
                 mail.write({"state": "cancel"})
-            delivery._append_log(_("Cancelled: %s", reason))
+            delivery._append_log({
+                "skipped": _("Skipped: %s", reason),
+                "failed": _("Failed: %s", reason),
+                "cancelled": _("Cancelled: %s", reason),
+            }[state])
         return self
 
     def _schedule_retry(self, reason, now):
@@ -358,7 +332,7 @@ class TajCustomerStatementDispatch(models.Model):
         attempts = delivery.attempt_count + 1
         if attempts > MAX_RETRIES:
             delivery.attempt_count = attempts
-            return delivery._fail(reason)
+            return delivery._close("failed", reason)
         retry_at = now + delivery._backoff(attempts)
         delivery.write({
             "state": "retry", "reason": reason, "attempt_count": attempts, "next_attempt_at": retry_at,
@@ -389,7 +363,7 @@ class TajCustomerStatementDispatch(models.Model):
                 continue
             outcome = rules._taj_statement_effective_rule(delivery.partner_id, company)
             if not outcome["send"]:
-                delivery._cancel(outcome["reason"])
+                delivery._close("cancelled", outcome["reason"])
 
     @api.model
     def _retry_due(self, company, now):
@@ -402,16 +376,16 @@ class TajCustomerStatementDispatch(models.Model):
         for delivery in due:
             outcome = rules._taj_statement_effective_rule(delivery.partner_id, company)
             if not outcome["send"]:
-                delivery._cancel(outcome["reason"])
+                delivery._close("cancelled", outcome["reason"])
                 continue
             if not delivery.issue_ids:
-                delivery._run_claimed(now)
+                delivery._run_claimed(now, outcome)
                 continue
             try:
                 with self.env.cr.savepoint():
                     delivery._queue_mail(delivery._retry_recipients())
             except UserError as error:
-                delivery._fail(str(error))
+                delivery._close("failed", str(error))
             except Exception as error:  # noqa: BLE001
                 _logger.exception("Customer Statement mail retry failed for delivery %s.", delivery.id)
                 delivery._schedule_retry(_("Could not queue the email: %s", error), now)
