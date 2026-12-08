@@ -126,7 +126,9 @@ class TajCustomerStatementWizard(models.TransientModel):
             if not scopes:
                 raise UserError(_("That currency is not part of this statement."))
         presenter = self.env["taj.customer.statement.presentation"]
-        logo = image_data_uri(self.company_id.logo_web) if not self.company_id.uses_default_logo else ""
+        # The full-size logo prints sharper than the 180px logo_web thumbnail.
+        company = self.company_id
+        logo = image_data_uri(company.logo) if company.logo and not company.uses_default_logo else ""
         return [
             {
                 **presenter._present(

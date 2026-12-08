@@ -485,6 +485,29 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(receipt["components"][0]["maturity"], "")
         self.assertEqual(receipt["components"][0]["credit"], 1_300_000)
 
+    def test_pdf_header_shows_the_company_logo(self):
+        self._april_fixture()
+        wizard = self._wizard()
+        wizard.action_generate()
+        pdf_action = self.env.ref("taj_customer_statement.action_report_taj_customer_statement_pdf")
+        reports = self.env["ir.actions.report"]
+        # 1x1 transparent PNG standing in for the TAJ logo.
+        png = (b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA"
+               b"60e6kgAAAABJRU5ErkJggg==")
+        wizard.company_id.logo = png
+        html, _kind = reports._render_qweb_html(pdf_action.report_name, wizard.ids)
+        header = lxml_html.fromstring(html).xpath("//table[hasclass('taj-statement-header')]")
+        self.assertTrue(header, "the unified PDF uses the table header that wkhtmltopdf can lay out")
+        logo = header[0].xpath(".//img/@src")
+        self.assertEqual(len(logo), 1)
+        self.assertTrue(logo[0].startswith("data:image/png;base64,"))
+        # Without a company logo the header falls back to the company name.
+        wizard.company_id.logo = False
+        html, _kind = reports._render_qweb_html(pdf_action.report_name, wizard.ids)
+        header = lxml_html.fromstring(html).xpath("//table[hasclass('taj-statement-header')]")[0]
+        self.assertFalse(header.xpath(".//img"))
+        self.assertIn(wizard.company_id.name, header.text_content())
+
     def test_credit_note_is_distinct_from_receipt(self):
         credit_lines = self._post(date(2026, 4, 15), self.tzs, [(-200, -200, False)])
         receipt = self._post(date(2026, 4, 16), self.tzs, [(-300, -300, False)])
