@@ -16,10 +16,6 @@ def single_email(value):
 class ResPartner(models.Model):
     _inherit = "res.partner"
 
-    taj_statement_auto_send = fields.Boolean(
-        string="Automatic Customer Statement", company_dependent=True, groups=STATEMENT_GROUP, tracking=True,
-        help="Opt this customer in to the monthly automatic Customer Statement for the current company.",
-    )
     taj_statement_billing_id = fields.Many2one(
         "res.partner", string="Statement Billing Contact", groups=STATEMENT_GROUP, tracking=True,
         help="Recipient (To) for Customer Statements. When empty, the customer's single "
@@ -37,7 +33,7 @@ class ResPartner(models.Model):
 
     def _track_get_default_log_message(self, tracked_fields):
         """Say which company a delivery setting changed in; the tracked values name the field."""
-        if set(tracked_fields) & {"taj_statement_auto_send", "taj_statement_billing_id", "taj_statement_cc_ids"}:
+        if set(tracked_fields) & {"taj_statement_billing_id", "taj_statement_cc_ids"}:
             return _("Customer Statement delivery settings changed in company %s.", self.env.company.name)
         return super()._track_get_default_log_message(tracked_fields)
 
@@ -50,16 +46,70 @@ class ResPartner(models.Model):
                 ("company_id", "=", self.env.company.id),
             ], limit=1) if partner.id else False
 
+    def _taj_statement_mode_for(self, company):
+        """Return ``per_currency`` or ``unified`` for this customer in a company.
+
+        A custom customer rule decides, even when it is paused or the customer is
+        excluded from the default schedule. Every other customer follows the
+        company's Statement Settings.
+        """
+        company = company or self.env.company
+        rule = self.env["taj.statement.rule"]._find_rule(self[:1], company).sudo() if self else False
+        if rule and rule.active and rule.mode == "custom":
+            return rule.sudo().statement_mode
+        return self.env["taj.statement.settings"]._get_for_company(company).sudo().statement_mode
+
     @api.model
     def _taj_statement_sender(self, company):
         """Return the configured sender as ``(formatted address, errors)``."""
         errors = []
-        sender = single_email(company.taj_statement_email_from)
-        if not (company.taj_statement_email_from or "").strip():
+        email_from = self.env["taj.statement.settings"]._get_for_company(company).sudo().email_from
+        sender = single_email(email_from)
+        if not (email_from or "").strip():
             errors.append(_("The company has no Customer Statement sender configured."))
         elif not sender:
             errors.append(_("The Customer Statement sender must be exactly one valid email address."))
         return (formataddr((company.name, sender)) if sender else ""), errors
+
+    def _taj_statement_audit(self, company, action, detail):
+        """Record a manual export, send or retry as an internal note on the commercial customer.
+
+        This is the one audit trail for those actions (spec section 15): who did what, in
+        which company, and for which statement. It stores no amounts.
+        """
+        self.ensure_one()
+        self.commercial_partner_id.sudo().message_post(
+            body=_(
+                "Customer Statement %(action)s by %(user)s in %(company)s: %(detail)s.",
+                action=action, user=self.env.user.name, company=company.name, detail=detail,
+            ),
+            message_type="notification", subtype_xmlid="mail.mt_note",
+        )
+
+    def action_open_taj_statement_rule(self):
+        """Open, or create as Inherit, this company's Customer Statement rule for the customer."""
+        self.ensure_one()
+        rule = self.env["taj.statement.rule"]._get_or_create_for_partner(self, self.env.company)
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Customer Statement Rule"),
+            "res_model": "taj.statement.rule",
+            "res_id": rule.id,
+            "view_mode": "form",
+            "context": {"active_test": False},
+        }
+
+    def _taj_statement_lifetime_start(self, company, end):
+        """Earliest posted receivable date of this customer up to ``end``; False when there is none."""
+        self.ensure_one()
+        found = self.env["account.move.line"].sudo()._read_group([
+            ("company_id", "=", company.id),
+            ("partner_id.commercial_partner_id", "=", self.commercial_partner_id.id),
+            ("parent_state", "=", "posted"),
+            ("account_id.account_type", "=", "asset_receivable"),
+            ("date", "<=", end),
+        ], [], ["date:min"])
+        return found[0][0] if found else False
 
     def _taj_statement_default_contacts(self, company):
         """Return the configured ``(billing contact, CC contacts, errors)`` of this customer.
@@ -117,6 +167,29 @@ class ResPartner(models.Model):
         self.ensure_one()
         billing, cc_contacts, errors = self._taj_statement_default_contacts(company)
         return self._taj_statement_format_recipients(company, billing, cc_contacts, errors)
+
+    def _taj_statement_scheduled_recipients(self, company, rule=None):
+        """Recipients of an automatic statement: the rule's overrides win only when they are set.
+
+        The configured billing and CC contacts are read again now, so a change since
+        the last run is picked up. ``override_note`` says which part came from the
+        rule; it is False when nothing was overridden.
+        """
+        self.ensure_one()
+        billing, cc_contacts, errors = self._taj_statement_default_contacts(company)
+        used = []
+        if rule and rule.to_partner_id:
+            billing, errors = rule.to_partner_id, []
+            used.append(_("To"))
+        if rule and rule.cc_partner_ids:
+            cc_contacts = rule.cc_partner_ids
+            used.append(_("CC"))
+        recipients = self._taj_statement_format_recipients(company, billing, cc_contacts, errors)
+        recipients["override_note"] = _(
+            "Recipients taken from the customer rule override (%(parts)s): To %(to)s, CC %(cc)s.",
+            parts=", ".join(used), to=recipients["email_to"] or _("none"), cc=recipients["email_cc"] or _("none"),
+        ) if used else False
+        return recipients
 
     @api.model
     def _taj_statement_contact_email(self, contact, customer, company, errors):

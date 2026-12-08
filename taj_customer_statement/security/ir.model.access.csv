@@ -3,3 +3,5 @@ access_taj_customer_statement_wizard_readonly,Customer Statement wizard,model_ta
 access_customer_statement_issue,Issued Customer Statement,model_taj_customer_statement_issue,group_customer_statement,1,0,0,0
 access_customer_statement_delivery,Customer Statement Delivery,model_taj_customer_statement_delivery,group_customer_statement,1,0,0,0
 access_customer_statement_send,Send Customer Statement,model_taj_customer_statement_send,group_customer_statement,1,1,1,1
+access_taj_statement_settings,Customer Statement Settings,model_taj_statement_settings,group_customer_statement,1,1,1,0
+access_taj_statement_rule,Customer Statement Rule,model_taj_statement_rule,group_customer_statement,1,1,1,0

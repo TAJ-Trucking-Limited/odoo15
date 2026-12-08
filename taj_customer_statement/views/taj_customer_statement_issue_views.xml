@@ -94,6 +94,6 @@
     </record>
 
     <menuitem id="menu_statement_issue_history" name="Issued Customer Statements"
-              parent="account.menu_finance_reports" action="action_statement_issue_history"
-              groups="taj_customer_statement.group_customer_statement" sequence="41"/>
+              parent="menu_customer_statement_root" action="action_statement_issue_history"
+              groups="taj_customer_statement.group_customer_statement" sequence="20"/>
 </odoo>

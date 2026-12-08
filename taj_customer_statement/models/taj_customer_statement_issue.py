@@ -29,7 +29,11 @@ class TajCustomerStatementIssue(models.Model):
         string="Latest In Chain", compute="_compute_is_latest",
         help="True when no correction has been issued after this statement.",
     )
-    delivery_ids = fields.One2many("taj.customer.statement.delivery", "issue_id", string="Email Deliveries")
+    delivery_ids = fields.Many2many(
+        "taj.customer.statement.delivery", "taj_statement_delivery_issue_rel", "issue_id", "delivery_id",
+        string="Email Deliveries", readonly=True,
+        help="Emails that carry this statement. One email can carry several single-currency statements.",
+    )
     dataset = fields.Json(required=True, readonly=True)
     pdf_file = fields.Binary(string="Issued PDF", attachment=True, readonly=True)
     xlsx_file = fields.Binary(string="Issued Excel", attachment=True, readonly=True)
@@ -120,6 +124,10 @@ class TajCustomerStatementIssue(models.Model):
         self.check_access("read")
         if not self[file_field]:
             raise UserError(_("This statement file is unavailable."))
+        self.partner_id._taj_statement_audit(
+            self.company_id, _("downloaded %s", "PDF" if file_field == "pdf_file" else "Excel"),
+            _("archived statement %s", self.name),
+        )
         return {
             "type": "ir.actions.act_url",
             "url": f"/web/content/{self._name}/{self.id}/{file_field}?download=true&filename_field={filename_field}",
@@ -158,5 +166,6 @@ class TajCustomerStatementIssue(models.Model):
             "default_period_start": fields.Date.to_string(self.period_start),
             "default_period_end": fields.Date.to_string(self.period_end),
             "default_currency_id": self.currency_id.id,
+            "default_statement_mode": "per_currency" if self.currency_id else "unified",
             "default_correction_of_id": self.id,
         }}

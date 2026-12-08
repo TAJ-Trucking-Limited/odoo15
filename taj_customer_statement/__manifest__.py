@@ -1,8 +1,8 @@
 {
     "name": "TAJ Customer Statement",
-    "version": "19.0.1.1.0",
+    "version": "19.0.1.2.0",
     "category": "Accounting",
-    "summary": "Unified customer statement with currency selector, PDF, Excel and email delivery",
+    "summary": "Customer statements per currency or unified, PDF, Excel, email delivery, settings and customer rules",
     "description": """
     Provides a read-only data service for generating unified customer statements,
     plus QWeb PDF and report_xlsx workbook renderers from the same dataset, an
@@ -16,6 +16,7 @@
         "security/ir.model.access.csv",
         "data/customer_statement_sequence.xml",
         "views/taj_customer_statement_templates.xml",
+        "views/taj_statement_views.xml",
         "views/taj_customer_statement_wizard_views.xml",
         "views/taj_customer_statement_issue_views.xml",
         "data/customer_statement_mail_data.xml",

@@ -8,9 +8,9 @@
         <field name="context">{'dialog_size': 'extra-large'}</field>
     </record>
 
-    <menuitem id="menu_customer_statement" name="Customer Statement"
-              parent="account.menu_finance_reports" action="action_taj_customer_statement_wizard"
-              groups="taj_customer_statement.group_customer_statement" sequence="40"/>
+    <menuitem id="menu_customer_statement" name="Generate Statement"
+              parent="menu_customer_statement_root" action="action_taj_customer_statement_wizard"
+              groups="taj_customer_statement.group_customer_statement" sequence="10"/>
 
     <record id="rule_customer_statement_wizard_owner" model="ir.rule">
         <field name="name">Customer Statement wizard owner and active company</field>
@@ -34,6 +34,7 @@
                                domain="[('id', 'in', available_currency_ids)]"
                                options="{'no_create': True, 'no_open': True}"
                                readonly="correction_of_id"/>
+                        <field name="statement_mode" readonly="correction_of_id"/>
                         <field name="correction_of_id" invisible="not correction_of_id"/>
                     </group>
                     <group>

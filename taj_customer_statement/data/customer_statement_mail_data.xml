@@ -1,22 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <!-- Fallback template: used for manual sends and for a run without a rule snapshot.
+         Scheduled runs render the subject and message from the effective rule's configuration.
+         Kept as noupdate so edits made in a database survive module updates. -->
     <data noupdate="1">
         <record id="mail_template_customer_statement" model="mail.template">
             <field name="name">Customer Statement</field>
             <field name="model_id" ref="model_taj_customer_statement_delivery"/>
-            <field name="subject">{{ object.company_id.name }} Customer Statement {{ object.issue_id.name }}</field>
+            <field name="subject">{{ object.company_id.name }} Customer Statement {{ object.reference_summary }}</field>
             <field name="auto_delete" eval="False"/>
             <field name="body_html" type="html">
 <div style="margin: 0px; padding: 0px; font-size: 13px;">
     <p>Dear <t t-out="object.partner_id.name or ''">Customer</t>,</p>
     <p>
-        Please find attached Customer Statement
-        <strong t-out="object.issue_id.name or ''">CS/2026/000001</strong>
+        Please find attached Customer Statement<t t-if="len(object.issue_ids) &gt; 1">s</t>
+        <strong t-out="object.reference_summary or ''">CS/2026/000001</strong>
         for <t t-out="object.period_start or ''">2026-11-01</t> to <t t-out="object.period_end or ''">2026-11-30</t>.
     </p>
-    <p t-if="object.issue_id.currency_id">
+    <p t-if="len(object.issue_ids) == 1 and object.issue_id.currency_id">
         This statement covers <strong t-out="object.issue_id.currency_scope or ''">USD only</strong>.
         Amounts in other currencies are not included in its balances.
+    </p>
+    <p t-if="len(object.issue_ids) &gt; 1">
+        Each attached statement covers one currency only
+        (<strong t-out="object.currency_scope or ''">USD only, TZS only</strong>).
+        Balances are never added across currencies.
     </p>
     <table t-if="object.currency_summary" style="border-collapse: collapse; margin: 8px 0;">
         <tr>
@@ -37,13 +45,16 @@
         </record>
     </data>
 
-    <record id="ir_cron_customer_statement_delivery" model="ir.cron">
-        <field name="name">Customer Statement: Monthly Delivery</field>
-        <field name="model_id" ref="model_taj_customer_statement_delivery"/>
-        <field name="state">code</field>
-        <field name="code">model._cron_send_scheduled()</field>
-        <field name="user_id" ref="base.user_root"/>
-        <field name="interval_number">1</field>
-        <field name="interval_type">hours</field>
-    </record>
+    <!-- The dispatcher replaces the hourly delivery job. It is updated with the module. -->
+    <data>
+        <record id="ir_cron_customer_statement_delivery" model="ir.cron">
+            <field name="name">Customer Statement: Dispatcher</field>
+            <field name="model_id" ref="model_taj_customer_statement_delivery"/>
+            <field name="state">code</field>
+            <field name="code">model._cron_dispatch()</field>
+            <field name="user_id" ref="base.user_root"/>
+            <field name="interval_number">5</field>
+            <field name="interval_type">minutes</field>
+        </record>
+    </data>
 </odoo>

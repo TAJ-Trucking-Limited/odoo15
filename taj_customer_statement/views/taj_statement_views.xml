@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Menus: Customer Statement > Configuration -->
+    <menuitem id="menu_customer_statement_root" name="Customer Statement"
+              parent="account.menu_finance_reports"
+              groups="taj_customer_statement.group_customer_statement" sequence="40"/>
+    <menuitem id="menu_statement_configuration" name="Configuration"
+              parent="menu_customer_statement_root"
+              groups="taj_customer_statement.group_customer_statement" sequence="90"/>
+
+    <!-- Statement Settings: one record per company, opened from a server action -->
+    <record id="action_statement_settings" model="ir.actions.server">
+        <field name="name">Statement Settings</field>
+        <field name="model_id" ref="model_taj_statement_settings"/>
+        <field name="state">code</field>
+        <field name="code">action = model.action_open_settings()</field>
+    </record>
+
+    <menuitem id="menu_statement_settings" name="Statement Settings"
+              parent="menu_statement_configuration" action="action_statement_settings"
+              groups="taj_customer_statement.group_customer_statement" sequence="10"/>
+
+    <record id="view_statement_settings_form" model="ir.ui.view">
+        <field name="name">taj.statement.settings.form</field>
+        <field name="model">taj.statement.settings</field>
+        <field name="arch" type="xml">
+            <form string="Statement Settings" create="0" delete="0">
+                <sheet>
+                    <div class="alert alert-danger" role="alert" invisible="not emergency_stop">
+                        <strong>Emergency stop is on.</strong> No automatic statement is sent in this
+                        company, including custom customer rules.
+                    </div>
+                    <div class="alert alert-info" role="alert" invisible="enabled">
+                        The system default is off. Customers that follow the default are not sent
+                        automatically. Custom customer rules and manual statements are not affected.
+                    </div>
+                    <h1><field name="display_name"/></h1>
+                    <group>
+                        <group string="System Default">
+                            <field name="company_id" groups="base.group_multi_company" readonly="id"/>
+                            <field name="enabled"/>
+                            <field name="emergency_stop"/>
+                            <field name="customer_scope" widget="radio"/>
+                            <field name="included_partner_ids" widget="many2many_tags"
+                                   options="{'no_create': True}" domain="[('parent_id', '=', False)]"
+                                   invisible="customer_scope != 'included'"/>
+                            <field name="excluded_partner_ids" widget="many2many_tags"
+                                   options="{'no_create': True}" domain="[('parent_id', '=', False)]"/>
+                            <field name="next_run_at" invisible="not enabled"/>
+                        </group>
+                        <group string="Schedule">
+                            <field name="frequency"/>
+                            <field name="weekday" invisible="frequency != 'weekly'"/>
+                            <field name="month_day" invisible="frequency != 'monthly'"/>
+                            <field name="send_time" widget="float_time"/>
+                            <field name="tz"/>
+                            <field name="period_preset"/>
+                            <field name="period_days" invisible="period_preset != 'custom_days'"/>
+                        </group>
+                    </group>
+                    <group>
+                        <group string="Send Conditions">
+                            <field name="skip_zero_balance"/>
+                            <field name="skip_no_activity"/>
+                            <field name="min_balance_enabled"/>
+                            <field name="min_balance_amount" invisible="not min_balance_enabled"/>
+                        </group>
+                        <group string="Output">
+                            <field name="report_format"/>
+                            <field name="statement_mode"/>
+                            <field name="email_from" placeholder="accounts@example.com"/>
+                        </group>
+                    </group>
+                    <group string="Email Template">
+                        <field name="mail_subject"/>
+                        <field name="mail_body" widget="text"/>
+                        <div class="text-muted" colspan="2">
+                            Placeholders: {customer}, {company}, {period}, {balance}.
+                        </div>
+                    </group>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <!-- Customer Rules -->
+    <record id="view_statement_rule_list" model="ir.ui.view">
+        <field name="name">taj.statement.rule.list</field>
+        <field name="model">taj.statement.rule</field>
+        <field name="arch" type="xml">
+            <list decoration-muted="status in ('disabled', 'archived')" decoration-warning="status == 'paused'">
+                <field name="partner_id"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="mode"/>
+                <field name="frequency" invisible="mode != 'custom'"/>
+                <field name="schedule_label" string="Schedule" invisible="mode != 'custom'"/>
+                <field name="period_preset" invisible="mode != 'custom'"/>
+                <field name="send_time" widget="float_time" invisible="mode != 'custom'"/>
+                <field name="statement_mode" optional="hide" invisible="mode != 'custom'"/>
+                <field name="recipients_summary"/>
+                <field name="last_run_at"/>
+                <field name="next_run_at"/>
+                <field name="status" widget="badge"
+                       decoration-success="status == 'custom'" decoration-info="status == 'inherit'"
+                       decoration-warning="status == 'paused'" decoration-danger="status in ('disabled', 'archived')"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_statement_rule_form" model="ir.ui.view">
+        <field name="name">taj.statement.rule.form</field>
+        <field name="model">taj.statement.rule</field>
+        <field name="arch" type="xml">
+            <form string="Customer Statement Rule">
+                <header>
+                    <button name="action_revert_to_inherit" type="object" string="Revert to Inherit"
+                            invisible="not id or (mode == 'inherit' and not paused and active)"
+                            confirm="Hand this customer back to the system default?"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <h1><field name="partner_id" readonly="id" options="{'no_create': True}"
+                               domain="[('parent_id', '=', False)]" placeholder="Customer"/></h1>
+                    <div class="alert alert-info" role="alert" invisible="not id">
+                        <field name="effective_reason" nolabel="1" invisible="effective_source != 'none'"/>
+                        <span invisible="effective_source != 'custom'">This customer rule sends automatically.</span>
+                        <span invisible="effective_source != 'system'">The system default sends to this customer.</span>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="company_id" groups="base.group_multi_company" readonly="id"/>
+                            <field name="mode" widget="radio"/>
+                            <field name="paused" invisible="mode != 'custom'"/>
+                            <field name="active" invisible="1"/>
+                            <field name="effective_source" invisible="1"/>
+                        </group>
+                        <group>
+                            <field name="last_run_at"/>
+                            <field name="next_run_at"/>
+                        </group>
+                    </group>
+                    <group invisible="mode != 'custom'">
+                        <group string="Schedule">
+                            <field name="frequency"/>
+                            <field name="weekday" invisible="frequency != 'weekly'"/>
+                            <field name="month_day" invisible="frequency != 'monthly'"/>
+                            <field name="send_time" widget="float_time"/>
+                            <field name="tz"/>
+                            <field name="period_preset"/>
+                            <field name="period_days" invisible="period_preset != 'custom_days'"/>
+                        </group>
+                        <group string="Send Conditions">
+                            <field name="skip_zero_balance"/>
+                            <field name="skip_no_activity"/>
+                            <field name="min_balance_enabled"/>
+                            <field name="min_balance_amount" invisible="not min_balance_enabled"/>
+                            <field name="report_format"/>
+                            <field name="statement_mode"/>
+                        </group>
+                    </group>
+                    <group string="Recipient Overrides" invisible="mode != 'custom'">
+                        <field name="to_partner_id" options="{'no_create': True}"/>
+                        <field name="cc_partner_ids" widget="many2many_tags" options="{'no_create': True}"/>
+                        <div class="text-muted" colspan="2">
+                            Leave empty to use the customer's Statement Billing Contact and CC contacts,
+                            read again at send time. An override wins only when it is set.
+                        </div>
+                    </group>
+                    <group string="Email Template" invisible="mode != 'custom'">
+                        <field name="mail_subject"/>
+                        <field name="mail_body" widget="text"/>
+                        <div class="text-muted" colspan="2">
+                            Placeholders: {customer}, {company}, {period}, {balance}.
+                        </div>
+                    </group>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_statement_rule_search" model="ir.ui.view">
+        <field name="name">taj.statement.rule.search</field>
+        <field name="model">taj.statement.rule</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="partner_id"/>
+                <filter name="custom" string="Custom" domain="[('mode', '=', 'custom')]"/>
+                <filter name="inherit" string="Inherit" domain="[('mode', '=', 'inherit')]"/>
+                <filter name="disabled" string="Disabled" domain="[('mode', '=', 'disabled')]"/>
+                <filter name="paused" string="Paused" domain="[('paused', '=', True)]"/>
+                <separator/>
+                <filter name="daily" string="Daily" domain="[('mode', '=', 'custom'), ('frequency', '=', 'daily')]"/>
+                <filter name="weekly" string="Weekly" domain="[('mode', '=', 'custom'), ('frequency', '=', 'weekly')]"/>
+                <filter name="monthly" string="Monthly" domain="[('mode', '=', 'custom'), ('frequency', '=', 'monthly')]"/>
+                <separator/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+                <group>
+                    <filter name="group_mode" string="Mode" context="{'group_by': 'mode'}"/>
+                    <filter name="group_status" string="Status" context="{'group_by': 'status'}"/>
+                    <filter name="group_frequency" string="Frequency" context="{'group_by': 'frequency'}"/>
+                    <filter name="group_period" string="Report Period" context="{'group_by': 'period_preset'}"/>
+                    <filter name="group_statement_mode" string="Statement Mode" context="{'group_by': 'statement_mode'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_statement_rule" model="ir.actions.act_window">
+        <field name="name">Customer Rules</field>
+        <field name="res_model">taj.statement.rule</field>
+        <field name="view_mode">list,form</field>
+        <field name="search_view_id" ref="view_statement_rule_search"/>
+    </record>
+
+    <record id="action_statement_rule_revert" model="ir.actions.server">
+        <field name="name">Revert to Inherit</field>
+        <field name="model_id" ref="model_taj_statement_rule"/>
+        <field name="binding_model_id" ref="model_taj_statement_rule"/>
+        <field name="binding_view_types">list,form</field>
+        <field name="state">code</field>
+        <field name="code">records.action_revert_to_inherit()</field>
+    </record>
+
+    <menuitem id="menu_statement_rules" name="Customer Rules"
+              parent="menu_statement_configuration" action="action_statement_rule"
+              groups="taj_customer_statement.group_customer_statement" sequence="20"/>
+
+    <!-- Link from the general Settings app -->
+    <record id="res_config_settings_view_form_customer_statement" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.taj.customer.statement</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="account.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//block[@id='invoicing_settings']" position="after">
+                <block title="Customer Statements" id="taj_customer_statement_settings"
+                       groups="taj_customer_statement.group_customer_statement">
+                    <setting id="taj_statement_settings_link" string="Automatic statements"
+                             help="Sender, default schedule, conditions, email template and emergency stop are kept per company in Statement Settings.">
+                        <div class="mt8">
+                            <button name="%(taj_customer_statement.action_statement_settings)d" type="action"
+                                    string="Open Statement Settings" class="oe_link" icon="oi-arrow-right"/>
+                        </div>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

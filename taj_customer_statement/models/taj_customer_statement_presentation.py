@@ -39,7 +39,7 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             self._present_row(txn, documents.get(txn["move_id"], {}), shipment_by_move, currency)
             for txn in statement.get("transactions", [])
         ]
-        return {
+        view = {
             "company_name": company_name or "",
             "customer_name": customer_name or "",
             "period_start": statement.get("period_start"),
@@ -54,6 +54,55 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             ],
             "rows": rows,
         }
+        if currency:
+            self._add_currency_layout(view, currency)
+        return view
+
+    @api.model
+    def _applicable_currencies(self, statement):
+        """Currencies that need their own statement: a balance at either end of the period or any activity in it.
+
+        Opening-only currencies qualify. A currency whose history is fully settled before
+        the period, with nothing in it, does not get an empty statement.
+        """
+        currencies = self.env["res.currency"]
+        for position in statement.get("currency_positions", []):
+            currency = currencies.browse(position["currency_id"])
+            if any(
+                not currency.is_zero(position[field])
+                for field in ("opening", "debits", "credits", "allocation_effect", "closing")
+            ):
+                currencies |= currency
+        return currencies.sorted(lambda record: (record.name, record.id))
+
+    @api.model
+    def _add_currency_layout(self, view, currency):
+        """Add what the one-currency layout shows: summary cards, a running balance on every
+        row and the totals row. Every figure comes from the service's position for this
+        currency, so preview, PDF and XLSX read the same numbers.
+        """
+        position = next(iter(view["currency_positions"]), None)
+        if position is None:
+            # A currency without receivable items still gets a whole, zero statement.
+            zero = {field: 0.0 for field in POSITION_AMOUNTS}
+            position = {
+                **zero, "currency_id": currency.id, "currency": currency.name,
+                "display": {field: self._amount_text(0.0, currency.id) for field in POSITION_AMOUNTS},
+            }
+        balance = position["opening"]
+        for row in view["rows"]:
+            running = next(
+                (item for item in row["running_positions"] if item["currency_id"] == currency.id), None,
+            )
+            if running:
+                balance = running["amount"]
+            row["balance"] = balance
+            row["balance_text"] = self._amount_text(balance, currency.id)
+        view.update({
+            "layout": "currency",
+            "position": position,
+            "has_settlement_effect": not currency.is_zero(position["allocation_effect"]),
+        })
 
     @api.model
     def currency_scope_values(self, currency=None):

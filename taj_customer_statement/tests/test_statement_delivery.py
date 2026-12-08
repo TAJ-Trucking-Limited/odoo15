@@ -35,9 +35,9 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.company.write({
-            "taj_statement_email_from": "statements@taj.example",
-            "taj_statement_auto_send": False,
+        cls.env["taj.statement.settings"]._get_for_company(cls.company).write({
+            "email_from": "statements@taj.example",
+            "enabled": False,
         })
         cls.billing = cls.env["res.partner"].create({
             "name": "Fixture Billing", "parent_id": cls.customer.id, "type": "invoice",
@@ -116,13 +116,22 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             success_pids=[], success_emails=delivered, failure_reason=reason, failure_type=failure_type,
         )
 
+    def _settings(self):
+        return self.env["taj.statement.settings"]._get_for_company(self.company)
+
+    def _opt_in_customer(self):
+        """Limit the system default to the fixture customer (the old per-customer opt-in)."""
+        self._settings().write({
+            "customer_scope": "included", "included_partner_ids": [Command.set(self.customer.ids)],
+        })
+
     def _enable_automation(self, **values):
-        self.company.write({"taj_statement_auto_send": True, **values})
-        self.customer.with_company(self.company).taj_statement_auto_send = True
+        self._settings().write({"enabled": True, **values})
+        self._opt_in_customer()
 
     def _run_cron(self, now=DUE_NOW):
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            self.env["taj.customer.statement.delivery"]._cron_send_scheduled(now=now)
+            self.env["taj.customer.statement.delivery"]._cron_dispatch(now=now)
         return self.env["taj.customer.statement.delivery"].search([
             ("company_id", "=", self.company.id), ("delivery_type", "=", "scheduled"),
         ])
@@ -321,7 +330,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self._mail_outcome(delivery, "mail_smtp", "Connection refused")
         self.customer.taj_statement_cc_ids = False
         self.billing.email = "moved@customer.example"
-        self.company.taj_statement_email_from = "new-statements@taj.example"
+        self._settings().email_from = "new-statements@taj.example"
         delivery.with_user(self.accountant).action_retry()
         retried = delivery.sudo().mail_id
         self.assertEqual((retried.email_to, retried.email_cc), (to_text, cc_text))
@@ -398,12 +407,12 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         with self.assertRaises(UserError):
             sender.action_send()
         self.customer.taj_statement_billing_id = self.billing
-        self.company.taj_statement_email_from = False
+        self._settings().email_from = False
         sender.invalidate_recordset()
         self.assertIn("no Customer Statement sender", sender.blocking_reason)
         with self.assertRaises(UserError):
             sender.action_send()
-        self.company.taj_statement_email_from = "statements@taj.example"
+        self._settings().email_from = "statements@taj.example"
         self.billing.email = "billing@customer.example, other@customer.example"
         # To and CC are prefilled when the popup opens, so open it again after the settings change.
         sender = self._open_sender(wizard)
@@ -412,8 +421,8 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
 
     def test_manual_send_works_while_automation_is_off(self):
         self._april_fixture()
-        self.assertFalse(self.company.taj_statement_auto_send)
-        self.company.taj_statement_emergency_stop = True
+        self.assertFalse(self._settings().enabled)
+        self._settings().emergency_stop = True
         _sender, delivery = self._send_manual(self._currency_wizard())
         self.assertEqual(delivery.state, "queued")
 
@@ -465,38 +474,42 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
 
     def test_schedule_defaults_and_due_window(self):
         company = self.env["res.company"].create({"name": "Default schedule fixture"})
-        self.assertFalse(company.taj_statement_auto_send)
-        self.assertFalse(company.taj_statement_emergency_stop)
-        self.assertEqual(company.taj_statement_send_day, 1)
-        self.assertEqual(company.taj_statement_send_time, 8.0)
-        self.assertEqual(company.taj_statement_tz, "Africa/Dar_es_Salaam")
-        self.assertEqual(company._taj_statement_due_period(DUE_NOW), (date(2026, 4, 1), date(2026, 4, 30)))
-        self.assertIsNone(company._taj_statement_due_period(datetime(2026, 5, 1, 4, 59)))
-        self.assertIsNone(company._taj_statement_due_period(datetime(2026, 5, 2, 5, 0)))
-        self.assertEqual(
-            company._taj_statement_due_period(datetime(2026, 1, 1, 5, 0)), (date(2025, 12, 1), date(2025, 12, 31)),
-        )
+        settings = self.env["taj.statement.settings"]._get_for_company(company)
+        self.assertFalse(settings.enabled)
+        self.assertFalse(settings.emergency_stop)
+        self.assertEqual((settings.frequency, settings.month_day), ("monthly", "1"))
+        self.assertEqual(settings.period_preset, "previous_month")
+        self.assertEqual(settings.send_time, 8.0)
+        self.assertEqual(settings.tz, "Africa/Dar_es_Salaam")
         cron = self.env.ref("taj_customer_statement.ir_cron_customer_statement_delivery")
-        self.assertEqual(cron.code.strip(), "model._cron_send_scheduled()")
+        self.assertEqual(cron.code.strip(), "model._cron_dispatch()")
+
+    def test_default_slot_is_due_for_24_hours(self):
+        self._april_fixture()
+        self._enable_automation()
+        self.assertFalse(self._run_cron(datetime(2026, 5, 1, 4, 59)))
+        self.assertFalse(self._run_cron(datetime(2026, 5, 2, 5, 0)))
+        delivery = self._run_cron(datetime(2026, 5, 2, 4, 59))
+        self.assertEqual((delivery.period_start, delivery.period_end), (date(2026, 4, 1), date(2026, 4, 30)))
 
     def test_automation_disabled_sends_nothing(self):
         self._april_fixture()
-        self.customer.with_company(self.company).taj_statement_auto_send = True
+        self._opt_in_customer()
         self.assertFalse(self._run_cron())
 
     def test_emergency_stop_sends_nothing(self):
         self._april_fixture()
-        self._enable_automation(taj_statement_emergency_stop=True)
+        self._enable_automation(emergency_stop=True)
         self.assertFalse(self._run_cron())
 
     def test_customer_not_opted_in_is_not_sent(self):
         self._april_fixture()
-        self.company.taj_statement_auto_send = True
+        self._settings().write({"enabled": True, "customer_scope": "included"})
         self.assertFalse(self._run_cron())
 
     def test_single_qualifying_currency_sends_the_full_unified_statement(self):
         self._april_fixture()
-        self._enable_automation()
+        self._enable_automation(statement_mode="unified")
         delivery = self._run_cron()
         self.assertEqual(len(delivery), 1)
         self.assertEqual(delivery.state, "queued")
@@ -508,7 +521,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(set(positions), {"USD", "TZS"})
         self.assertEqual(positions["USD"]["outstanding"], 250)
         self.assertEqual(positions["TZS"]["outstanding"], 0)
-        self.assertIn("Qualifying currencies: USD.", delivery.log)
+        self.assertIn("Qualifying statements: All Currencies.", delivery.log)
         mail = delivery.mail_id
         self.assertEqual(mail.email_to, '"Fixture Billing" <billing@customer.example>')
         self.assertEqual(mail.attachment_ids.mapped("name"), [issue.pdf_filename])
@@ -524,19 +537,20 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
 
     def test_zero_and_credit_only_customers_are_skipped(self):
         self._post(date(2026, 4, 10), self.tzs, [(-5_000, -5_000, False)])
-        self._enable_automation()
+        # The send conditions are explicit settings now: a credit-only balance fails the minimum.
+        self._enable_automation(skip_zero_balance=True, min_balance_enabled=True, min_balance_amount=0.0)
         delivery = self._run_cron()
         self.assertEqual(delivery.state, "skipped")
-        self.assertIn("zero or credit only", delivery.reason)
+        self.assertIn("minimum positive balance", delivery.reason)
         self.assertFalse(delivery.issue_id)
         self.assertFalse(delivery.mail_id)
 
-    def test_scheduled_missing_billing_contact_is_skipped_with_reason(self):
+    def test_scheduled_missing_billing_contact_fails_with_reason(self):
         self._april_fixture()
         self.billing.type = "contact"
         self._enable_automation()
         delivery = self._run_cron()
-        self.assertEqual(delivery.state, "skipped")
+        self.assertEqual(delivery.state, "failed")
         self.assertIn("no billing contact", delivery.reason)
         self.assertFalse(delivery.issue_id)
 
@@ -548,8 +562,9 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self.assertEqual(first, second)
         self.assertEqual(len(second), 1)
         with patch.object(self.report_class, "_render_qweb_pdf", return_value=(PDF, "pdf")):
-            again = self.env["taj.customer.statement.delivery"]._run_scheduled_customer(
-                self.company, self.customer, date(2026, 4, 1), date(2026, 4, 30),
+            outcome = self.env["taj.statement.rule"]._taj_statement_effective_rule(self.customer, self.company)
+            again = self.env["taj.customer.statement.delivery"]._claim_run(
+                self.company, self.customer, outcome, first.scheduled_slot,
             )
         self.assertFalse(again)
         self.assertEqual(self.env["taj.customer.statement.issue"].search_count([
@@ -736,7 +751,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         self._enable_automation()
         cron = self.env.ref("taj_customer_statement.ir_cron_customer_statement_delivery")
         self.assertEqual(cron.state, "code")
-        self.assertEqual(cron.code.strip(), "model._cron_send_scheduled()")
+        self.assertEqual(cron.code.strip(), "model._cron_dispatch()")
         self.assertEqual(cron.user_id, self.env.ref("base.user_root"))
         # ir.cron runs the server action as its user in a clean context.
         cron_env = self.env(user=cron.user_id.id, context={"lastcall": False})
@@ -763,46 +778,36 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
             ("model", "=", "res.partner"), ("res_id", "=", partner.id),
         ], order="id")
 
-    def test_company_setting_changes_are_noted_in_the_company_partner_chatter(self):
+    def test_settings_changes_are_tracked_in_the_settings_chatter(self):
         admin = new_test_user(
-            self.env, login="taj-statement-settings-admin", groups="base.group_system",
+            self.env, login="taj-statement-settings-admin", groups="taj_customer_statement.group_customer_statement",
             context={"no_reset_password": True}, company_id=self.company.id,
             company_ids=[Command.set(self.company.ids)],
         )
-        partner = self.company.partner_id
-        before = self._messages(partner)
-        self.company.with_user(admin).write({
-            "taj_statement_auto_send": True,
-            "taj_statement_send_day": 5,
-            "taj_statement_send_time": 9.5,
-            "taj_statement_emergency_stop": False,
-        })
-        notes = self._messages(partner) - before
+        settings = self._settings()
+        # Settle the creation of the fixtures; their own setup is never tracked.
+        self.env.cr.precommit.run()
+        before = settings.message_ids
+        settings.with_user(admin).write({"enabled": True, "send_time": 9.5, "emergency_stop": False})
+        self.env.cr.precommit.run()
+        notes = settings.message_ids - before
         self.assertEqual(len(notes), 1)
-        note = notes
-        text = html2plaintext(note.body)
-        self.assertEqual(note.author_id, admin.partner_id)
-        self.assertEqual(note.message_type, "notification")
-        self.assertIn(admin.name, text)
-        self.assertIn("Automatic Customer Statements: No \u2192 Yes", text)
-        self.assertIn("Statement Send Day: 1 \u2192 5", text)
-        self.assertIn("Statement Send Time: 08:00 \u2192 09:30", text)
-        self.assertNotIn("Emergency Stop", text)
+        self.assertEqual(notes.author_id, admin.partner_id)
+        tracked = {value.field_id.name: value for value in notes.tracking_value_ids}
+        self.assertEqual(sorted(tracked), ["enabled", "send_time"])
+        self.assertEqual((tracked["enabled"].old_value_integer, tracked["enabled"].new_value_integer), (0, 1))
+        self.assertEqual((tracked["send_time"].old_value_float, tracked["send_time"].new_value_float), (8.0, 9.5))
         # Writing the same values again records nothing.
-        self.company.with_user(admin).write({"taj_statement_send_day": 5})
-        self.assertEqual(self._messages(partner) - before, note)
+        settings.with_user(admin).write({"send_time": 9.5})
+        self.env.cr.precommit.run()
+        self.assertEqual(settings.message_ids - before, notes)
         # A sender address change names the previous value.
-        self.company.with_user(admin).write({"taj_statement_email_from": "billing@taj.example"})
-        latest = (self._messages(partner) - before - note)
+        settings.with_user(admin).write({"email_from": "billing@taj.example"})
+        self.env.cr.precommit.run()
+        latest = settings.message_ids - before - notes
         self.assertEqual(len(latest), 1)
-        self.assertIn(
-            "Customer Statement Sender: statements@taj.example \u2192 billing@taj.example",
-            html2plaintext(latest.body),
-        )
-        # Unrelated company changes stay out of the audit.
-        count = len(self._messages(partner))
-        self.company.with_user(admin).write({"name": "Renamed fixture company"})
-        self.assertEqual(len(self._messages(partner)), count)
+        value = latest.tracking_value_ids
+        self.assertEqual((value.old_value_char, value.new_value_char), ("statements@taj.example", "billing@taj.example"))
 
     def test_partner_setting_changes_are_tracked_in_the_chatter(self):
         editor = new_test_user(
@@ -819,7 +824,6 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         # Settle the creation of the fixtures; their own setup is never tracked.
         self.env.cr.precommit.run()
         for values in (
-            {"taj_statement_auto_send": True},
             {"taj_statement_billing_id": self.billing.id},
             {"taj_statement_cc_ids": [Command.link(other_contact.id)]},
         ):
@@ -829,19 +833,13 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
         tracked = self.env["mail.tracking.value"].sudo().search([
             ("mail_message_id.model", "=", "res.partner"),
             ("mail_message_id.res_id", "=", self.customer.id),
-            ("field_id.name", "in", [
-                "taj_statement_auto_send", "taj_statement_billing_id", "taj_statement_cc_ids",
-            ]),
+            ("field_id.name", "in", ["taj_statement_billing_id", "taj_statement_cc_ids"]),
         ])
         self.assertEqual(
             sorted(tracked.field_id.mapped("name")),
-            ["taj_statement_auto_send", "taj_statement_billing_id", "taj_statement_cc_ids"],
+            ["taj_statement_billing_id", "taj_statement_cc_ids"],
         )
         by_field = {value.field_id.name: value for value in tracked}
-        self.assertEqual(
-            (by_field["taj_statement_auto_send"].old_value_integer, by_field["taj_statement_auto_send"].new_value_integer),
-            (0, 1),
-        )
         self.assertEqual(by_field["taj_statement_billing_id"].new_value_integer, self.billing.id)
         for value in tracked:
             message = value.mail_message_id

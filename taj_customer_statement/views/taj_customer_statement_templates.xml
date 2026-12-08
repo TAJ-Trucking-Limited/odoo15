@@ -33,7 +33,179 @@
         </t>
     </template>
 
+    <template id="statement_preview">
+        <!-- Classes and inline styles only: the preview field is sanitized, which drops style tags. -->
+        <div class="o_taj_statement_preview" style="min-width: 1400px; font-size: 11px;">
+            <h3 t-if="len(docs) &gt; 1">Preview by currency</h3>
+            <div t-foreach="docs" t-as="doc" t-attf-style="margin-bottom: 24px;#{' padding-top: 12px; border-top: 2px solid #adb5bd;' if not doc_first else ''}">
+                <t t-call="taj_customer_statement.statement_body"/>
+            </div>
+            <p t-if="not docs">No receivable balance or activity for this customer up to the period end.</p>
+        </div>
+    </template>
+
     <template id="statement_body">
+        <t t-if="doc.get('layout') == 'currency'">
+            <t t-call="taj_customer_statement.statement_body_currency"/>
+        </t>
+        <t t-else="">
+            <t t-call="taj_customer_statement.statement_body_unified"/>
+        </t>
+    </template>
+
+    <template id="statement_body_currency">
+        <t t-set="position" t-value="doc['position']"/>
+        <t t-set="display" t-value="position['display']"/>
+        <table style="width: 100%; border: 0;">
+            <tr>
+                <td style="vertical-align: top;">
+                    <img t-if="doc.get('logo_uri')" t-att-src="doc['logo_uri']"
+                         t-att-alt="doc['company_name']" style="max-height: 48px; max-width: 180px;"/>
+                    <h3 t-else="" t-out="doc['company_name']"/>
+                </td>
+                <td style="vertical-align: top; text-align: right;">
+                    <h2>TAJ Customer Statement</h2>
+                    <div t-if="doc.get('reference')">
+                        <t t-if="doc.get('is_draft')">Draft reference</t>
+                        <t t-else="">Statement reference</t>
+                        <strong t-out="doc['reference']"/>
+                    </div>
+                    <div class="taj-statement-scope">
+                        <strong>Currency scope: <span t-out="doc['currency_scope']"/></strong>
+                    </div>
+                </td>
+            </tr>
+        </table>
+        <p>
+            <strong t-out="doc['customer_name']"/>
+            | <span t-out="doc['period_start']"/> – <span t-out="doc['period_end']"/>
+            | <span t-out="doc['currency_scope_code']"/>
+            <span t-if="doc.get('generated_on')"> | Generated <span t-out="doc['generated_on']"/></span>
+        </p>
+        <p class="taj-statement-scope-note" style="border: 1px solid #b58105; padding: 3pt 5pt;">
+            <strong>Single-currency statement.</strong>
+            Balances and totals cover <span t-out="doc['currency_scope_code']"/> only.
+            Amounts in other currencies are excluded and appear only as settlement context;
+            balances are never added across currencies.
+        </p>
+
+        <t t-set="cards" t-value="[
+            ('Opening', display['opening']),
+            ('Total Debit', display['debits']),
+            ('Total Credit', display['credits']),
+        ] + ([('Settlement Effect', display['allocation_effect'])] if doc.get('has_settlement_effect') else []) + [
+            ('Total Balance Due', display['closing']),
+            ('Total Overdue', display['gross_overdue']),
+        ]"/>
+        <table class="taj-statement-cards" style="width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 6px 0; margin: 6px -6px 10px -6px;">
+            <tr>
+                <td t-foreach="cards" t-as="card"
+                    style="border: 1px solid #adb5bd; border-radius: 6px; background: #f1f2f4; padding: 6px 8px; vertical-align: top;">
+                    <div style="font-weight: bold;" t-out="card[0]"/>
+                    <div class="text-nowrap" style="font-size: 130%;" t-out="card[1]"/>
+                </td>
+            </tr>
+        </table>
+
+        <table class="table table-sm table-bordered taj-statement-transactions"
+               style="table-layout: fixed; width: 100%; overflow-wrap: anywhere;">
+            <colgroup>
+                <col style="width: 9%"/><col style="width: 6.5%"/><col style="width: 6.5%"/>
+                <col style="width: 9.5%"/><col style="width: 7.5%"/><col style="width: 6.5%"/>
+                <col style="width: 5%"/><col style="width: 6.5%"/><col style="width: 8.5%"/>
+                <col style="width: 8.5%"/><col style="width: 8.5%"/><col style="width: 8.5%"/>
+                <col style="width: 9%"/>
+            </colgroup>
+            <thead>
+                <tr>
+                    <th t-foreach="[
+                            ('Document', ''), ('Invoice Date', ''), ('Due Date', ''), ('Trip Details', ''),
+                            ('Bill of Lading', ''), ('File No.', ''), ('Trip Type', ''), ('Truck', ''),
+                            ('Container Number', ''), ('Consignee', ''),
+                            ('Debit', 'text-end'), ('Credit', 'text-end'), ('Balance', 'text-end'),
+                        ]" t-as="head" t-att-class="head[1]"
+                        style="background: #262b2e; color: #ffffff;" t-out="head[0]"/>
+                </tr>
+            </thead>
+            <tbody class="taj-statement-opening">
+                <tr style="background: #f1f2f4;">
+                    <td><strong>Opening</strong></td>
+                    <td colspan="9"/>
+                    <td/>
+                    <td/>
+                    <td class="text-end text-nowrap"><strong t-out="display['opening']"/></td>
+                </tr>
+            </tbody>
+            <tbody t-foreach="doc['rows']" t-as="txn">
+                <tr>
+                    <td>
+                        <strong t-out="txn['reference']"/>
+                        <div t-out="txn['label']"/>
+                        <div t-if="txn['date'] != txn['invoice_date']">Posted <span t-out="txn['date']"/></div>
+                    </td>
+                    <td class="text-nowrap" t-out="txn['invoice_date']"/>
+                    <td>
+                        <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
+                            <span t-if="component['maturity']" t-out="component['maturity']"/>
+                            <span t-else="">&#160;</span>
+                        </div>
+                    </td>
+                    <t t-call="taj_customer_statement.statement_shipment_cells">
+                        <t t-set="shipment" t-value="txn['shipments'][0] if txn['shipments'] else {}"/>
+                    </t>
+                    <td class="text-end">
+                        <div t-foreach="txn['components']" t-as="component">
+                            <span t-if="component['debit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
+                            <span t-else="">&#160;</span>
+                        </div>
+                    </td>
+                    <td class="text-end">
+                        <div t-foreach="txn['components']" t-as="component">
+                            <span t-if="component['credit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
+                            <span t-else="">&#160;</span>
+                        </div>
+                    </td>
+                    <td class="text-end text-nowrap" t-out="txn['balance_text']"/>
+                </tr>
+                <tr t-foreach="txn['shipments'][1:]" t-as="shipment">
+                    <td colspan="3"/>
+                    <t t-call="taj_customer_statement.statement_shipment_cells"/>
+                    <td colspan="3"/>
+                </tr>
+                <tr t-if="txn['applications'] or txn.get('excluded_note') or txn.get('installment_notes')">
+                    <td colspan="13">
+                        <div t-foreach="txn.get('installment_notes') or []" t-as="note" class="taj-statement-installments" t-out="note"/>
+                        <t t-if="txn['applications']">
+                            <strong>Settlement:</strong>
+                            <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
+                        </t>
+                        <div t-if="txn.get('excluded_note')" class="taj-statement-excluded" t-out="txn['excluded_note']"/>
+                    </td>
+                </tr>
+            </tbody>
+            <tbody t-if="not doc['rows']">
+                <tr><td colspan="13">No transactions in this period.</td></tr>
+            </tbody>
+            <tbody class="taj-statement-totals">
+                <tr style="font-weight: bold; border-top: 2px solid #262b2e; background: #f1f2f4;">
+                    <td colspan="10">Totals</td>
+                    <td class="text-end text-nowrap" t-out="display['debits']"/>
+                    <td class="text-end text-nowrap" t-out="display['credits']"/>
+                    <td class="text-end text-nowrap" t-out="display['closing']"/>
+                </tr>
+                <tr t-if="doc.get('has_settlement_effect')">
+                    <td colspan="13">
+                        Opening <span t-out="display['opening']"/> + Debit <span t-out="display['debits']"/>
+                        − Credit <span t-out="display['credits']"/>
+                        + Settlement Effect <span t-out="display['allocation_effect']"/>
+                        = Balance <span t-out="display['closing']"/>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </template>
+
+    <template id="statement_body_unified">
         <div class="d-flex justify-content-between align-items-start">
             <img t-if="doc.get('logo_uri')" t-att-src="doc['logo_uri']"
                  t-att-alt="doc['company_name']" style="max-height: 48px; max-width: 180px;"/>
@@ -98,13 +270,14 @@
         </table>
 
         <h3>Statement Transactions</h3>
-        <table class="table table-sm table-bordered taj-statement-transactions">
+        <table class="table table-sm table-bordered taj-statement-transactions"
+               style="table-layout: fixed; width: 100%; overflow-wrap: anywhere;">
             <colgroup>
-                <col style="width: 10%"/><col style="width: 6%"/><col style="width: 6%"/>
-                <col style="width: 12%"/><col style="width: 6%"/><col style="width: 6%"/>
+                <col style="width: 9%"/><col style="width: 7%"/><col style="width: 7%"/>
+                <col style="width: 11%"/><col style="width: 6%"/><col style="width: 6%"/>
                 <col style="width: 5%"/><col style="width: 5%"/><col style="width: 7%"/>
                 <col style="width: 8%"/><col style="width: 5%"/><col style="width: 7%"/>
-                <col style="width: 8%"/><col style="width: 9%"/>
+                <col style="width: 7%"/><col style="width: 10%"/>
             </colgroup>
             <thead>
                 <tr>
@@ -141,7 +314,7 @@
                     <t t-call="taj_customer_statement.statement_shipment_cells">
                         <t t-set="shipment" t-value="txn['shipments'][0] if txn['shipments'] else {}"/>
                     </t>
-                    <td><div t-foreach="txn['components']" t-as="component" t-out="component['currency']"/></td>
+                    <td class="text-nowrap"><div t-foreach="txn['components']" t-as="component" t-out="component['currency']"/></td>
                     <td class="text-end">
                         <div t-foreach="txn['components']" t-as="component">
                             <span t-if="component['debit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
@@ -154,8 +327,8 @@
                             <span t-else="">&#160;</span>
                         </div>
                     </td>
-                    <td>
-                        <div t-foreach="txn['running_positions']" t-as="position">
+                    <td class="text-end">
+                        <div t-foreach="txn['running_positions']" t-as="position" class="text-nowrap">
                             <span t-out="position['currency']"/> <span t-out="position['amount_text']"/>
                         </div>
                     </td>

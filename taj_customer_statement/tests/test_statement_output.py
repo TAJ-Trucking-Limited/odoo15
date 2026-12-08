@@ -28,6 +28,9 @@ class TestCustomerStatementOutput(TransactionCase):
             "name": "TAJ statement output fixture",
             "currency_id": cls.tzs.id,
         })
+        # These tests cover the unified statement. Per-currency mode, now the
+        # default, is covered in test_statement_per_currency.
+        cls.env["taj.statement.settings"]._get_for_company(cls.company).statement_mode = "unified"
         cls.env = cls.env(context={**cls.env.context, "allowed_company_ids": [cls.company.id]})
         cls.receivable, cls.offset = cls.env["account.account"].create([
             {
