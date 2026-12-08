@@ -77,8 +77,8 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
             sheet.write_string(row, 0, "Transactions", header)
             row += 1
             txn_headers = [
-                "Date", "Reference", "Type", "Currency", "Native Amount",
-                "Applied", "Maturity", "Running Position",
+                "Accounting Date", "Document", "Type", "Currency", "Native Amount",
+                "Applied", "Due Date", "Balance",
             ] + [label for _key, label in SHIPMENT_COLUMNS] + ["Invoice Date", "Debit", "Credit"]
             for col, label in enumerate(txn_headers):
                 sheet.write_string(row, col, label, header)

@@ -4,6 +4,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
+from lxml import html as lxml_html
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError
@@ -218,9 +219,27 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(row["shipments"][0]["container_number"], "CONT-A")
         self.assertEqual(row["shipments"][1]["bill_of_lading"], "BOL-B")
         self.assertEqual(row["shipments"][1]["file_no"], "FILE-B")
-        html = self.env["ir.qweb"]._render("taj_customer_statement.statement_body", {"doc": view})
-        for label in ("Trip", "Bill of Lading", "File No.", "Trip Type", "Truck", "Container", "Consignee"):
-            self.assertIn(f"<strong>{label}:</strong>", html)
+        markup = self.env["ir.qweb"]._render("taj_customer_statement.statement_body", {"doc": view})
+        table = lxml_html.fromstring(markup).xpath(
+            "//table[thead/tr/th[normalize-space(.) = 'Document']]"
+        )[0]
+        self.assertEqual([cell.text_content().strip() for cell in table.xpath("./thead/tr/th")], [
+            "Document", "Invoice Date", "Due Date", "Trip Details", "Bill of Lading",
+            "File No.", "Trip Type", "Truck", "Container Number", "Consignee",
+            "Currency", "Debit", "Credit", "Balance",
+        ])
+        rows = table.xpath("./tbody/tr")
+        first = [cell.text_content().strip() for cell in rows[0]]
+        second = [cell.text_content().strip() for cell in rows[1]]
+        self.assertEqual(first[3:10], [
+            "Dar to Nairobi", "BOL-A", "FILE-A", "Import", "T123 ABC", "CONT-A", "Consignee A",
+        ])
+        self.assertEqual(second[1:8], [
+            "Nairobi to Kampala", "BOL-B", "FILE-B", "Export", "T456 DEF", "CONT-B", "Consignee B",
+        ])
+        self.assertEqual(first[11], "250.00")
+        self.assertEqual(second[8], "")
+        self.assertEqual(row["invoice_date"], "2026-04-08")
 
     def test_missing_shipment_fields_are_blank(self):
         lines = self._post(date(2026, 4, 9), self.tzs, [(100, 100, False)])

@@ -17,6 +17,9 @@
                             .taj-statement-pdf p { margin: 0 0 5pt; }
                             .taj-statement-pdf table { margin-bottom: 6pt; }
                             .taj-statement-pdf .table th, .taj-statement-pdf .table td { padding: 2pt 3pt; }
+                            .taj-statement-pdf .taj-statement-transactions { font-size: 8pt; width: 100%; table-layout: fixed; word-wrap: break-word; }
+                            .taj-statement-pdf .taj-statement-transactions th,
+                            .taj-statement-pdf .taj-statement-transactions td { padding: 2pt; }
                             .taj-statement-pdf tr, .taj-statement-pdf .taj-statement-totals { page-break-inside: avoid; }
                         </style>
                         <t t-call="taj_customer_statement.statement_body"/>
@@ -85,27 +88,50 @@
         </table>
 
         <h3>Statement Transactions</h3>
-        <table class="table table-sm table-bordered">
+        <table class="table table-sm table-bordered taj-statement-transactions">
+            <colgroup>
+                <col style="width: 10%"/><col style="width: 6%"/><col style="width: 6%"/>
+                <col style="width: 12%"/><col style="width: 6%"/><col style="width: 6%"/>
+                <col style="width: 5%"/><col style="width: 5%"/><col style="width: 7%"/>
+                <col style="width: 8%"/><col style="width: 5%"/><col style="width: 7%"/>
+                <col style="width: 8%"/><col style="width: 9%"/>
+            </colgroup>
             <thead>
                 <tr>
-                    <th>Accounting Date</th>
                     <th>Document</th>
+                    <th>Invoice Date</th>
+                    <th>Due Date</th>
+                    <th>Trip Details</th>
+                    <th>Bill of Lading</th>
+                    <th>File No.</th>
+                    <th>Trip Type</th>
+                    <th>Truck</th>
+                    <th>Container Number</th>
+                    <th>Consignee</th>
                     <th>Currency</th>
                     <th>Debit</th>
                     <th>Credit</th>
-                    <th>Due Date</th>
-                    <th>Settlement and Shipment Details</th>
-                    <th>Running Balance</th>
+                    <th>Balance</th>
                 </tr>
             </thead>
-            <tbody>
-                <tr t-foreach="doc['rows']" t-as="txn">
-                    <td class="text-nowrap" t-out="txn['date']"/>
+            <tbody t-foreach="doc['rows']" t-as="txn">
+                <tr>
                     <td>
                         <strong t-out="txn['reference']"/>
                         <div t-out="txn['label']"/>
-                        <div t-if="txn['invoice_date']">Invoice date <span t-out="txn['invoice_date']"/></div>
+                        <div t-if="txn['date'] != txn['invoice_date']">Posted <span t-out="txn['date']"/></div>
                     </td>
+                    <td class="text-nowrap" t-out="txn['invoice_date']"/>
+                    <td>
+                        <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
+                            <span t-if="component['maturity']" t-out="component['maturity']"/>
+                            <span t-else="">&#160;</span>
+                        </div>
+                        <small t-if="len([item for item in txn['components'] if item['maturity']]) &gt; 1">Multiple installments</small>
+                    </td>
+                    <t t-call="taj_customer_statement.statement_shipment_cells">
+                        <t t-set="shipment" t-value="txn['shipments'][0] if txn['shipments'] else {}"/>
+                    </t>
                     <td><div t-foreach="txn['components']" t-as="component" t-out="component['currency']"/></td>
                     <td class="text-end">
                         <div t-foreach="txn['components']" t-as="component">
@@ -120,33 +146,25 @@
                         </div>
                     </td>
                     <td>
-                        <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
-                            <span t-if="component['maturity']" t-out="component['maturity']"/>
-                            <span t-else="">&#160;</span>
-                        </div>
-                        <small t-if="len([item for item in txn['components'] if item['maturity']]) &gt; 1">Multiple installments</small>
-                    </td>
-                    <td>
-                        <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
-                        <div t-foreach="txn['shipments']" t-as="shipment" class="mt-1">
-                            <div t-if="shipment['trip_details']"><strong>Trip:</strong> <span t-out="shipment['trip_details']"/></div>
-                            <div t-if="shipment['bill_of_lading']"><strong>Bill of Lading:</strong> <span t-out="shipment['bill_of_lading']"/></div>
-                            <div t-if="shipment['file_no']"><strong>File No.:</strong> <span t-out="shipment['file_no']"/></div>
-                            <div t-if="shipment['trip_type']"><strong>Trip Type:</strong> <span t-out="shipment['trip_type']"/></div>
-                            <div t-if="shipment['truck']"><strong>Truck:</strong> <span t-out="shipment['truck']"/></div>
-                            <div t-if="shipment['container_number']"><strong>Container:</strong> <span t-out="shipment['container_number']"/></div>
-                            <div t-if="shipment['consignee']"><strong>Consignee:</strong> <span t-out="shipment['consignee']"/></div>
-                        </div>
-                    </td>
-                    <td>
-                        <div t-foreach="txn['running_positions']" t-as="position" class="text-nowrap">
+                        <div t-foreach="txn['running_positions']" t-as="position">
                             <span t-out="position['currency']"/> <span t-out="position['amount_text']"/>
                         </div>
                     </td>
                 </tr>
-                <tr t-if="not doc['rows']">
-                    <td colspan="8">No transactions in this period.</td>
+                <tr t-foreach="txn['shipments'][1:]" t-as="shipment">
+                    <td colspan="3"/>
+                    <t t-call="taj_customer_statement.statement_shipment_cells"/>
+                    <td colspan="4"/>
                 </tr>
+                <tr t-if="txn['applications']">
+                    <td colspan="14">
+                        <strong>Settlement:</strong>
+                        <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
+                    </td>
+                </tr>
+            </tbody>
+            <tbody t-if="not doc['rows']">
+                <tr><td colspan="14">No transactions in this period.</td></tr>
             </tbody>
         </table>
 
@@ -170,6 +188,16 @@
                 </tbody>
             </table>
         </div>
+    </template>
+
+    <template id="statement_shipment_cells">
+        <td t-out="shipment.get('trip_details', '')"/>
+        <td t-out="shipment.get('bill_of_lading', '')"/>
+        <td t-out="shipment.get('file_no', '')"/>
+        <td t-out="shipment.get('trip_type', '')"/>
+        <td t-out="shipment.get('truck', '')"/>
+        <td t-out="shipment.get('container_number', '')"/>
+        <td t-out="shipment.get('consignee', '')"/>
     </template>
 
     <template id="book_control">

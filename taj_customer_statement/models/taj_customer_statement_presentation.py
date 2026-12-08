@@ -90,9 +90,13 @@ class TajCustomerStatementPresentation(models.AbstractModel):
             shipment_by_move.get(txn["move_id"], []) if shipment_by_move is not None
             else document.get("shipments", [])
         )
+        invoice_date = (
+            document.get("invoice_date") if txn["kind"] in ("out_invoice", "out_refund")
+            else txn.get("date")
+        )
         return {
             "date": txn.get("date") or "",
-            "invoice_date": document.get("invoice_date", ""),
+            "invoice_date": invoice_date or "",
             "move_id": txn.get("move_id"),
             "reference": txn.get("reference") or "",
             "label": self.transaction_label(txn),
