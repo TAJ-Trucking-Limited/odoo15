@@ -260,7 +260,7 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
 
     def test_conditions_apply_per_currency_and_only_the_qualifying_currency_is_attached(self):
         self._two_currencies()
-        self._rule(statement_mode="per_currency", min_balance_enabled=True, min_balance_amount=1000.0)
+        self._rule(statement_mode="per_currency", min_balance_amount=1000.0)
         run = self._dispatch()
         self.assertEqual(run.state, "queued")
         self.assertEqual(run.issue_ids.currency_id, self.tzs)
@@ -282,7 +282,7 @@ class TestStatementDispatch(delivery_tests.TestCustomerStatementDelivery):
 
     def test_no_currency_qualifying_skips_the_run_with_the_reasons(self):
         self._two_currencies()
-        self._rule(statement_mode="per_currency", min_balance_enabled=True, min_balance_amount=10.0 ** 9)
+        self._rule(statement_mode="per_currency", min_balance_amount=10.0 ** 9)
         run = self._dispatch()
         self.assertEqual(run.state, "skipped")
         self.assertIn("USD balance is below the minimum", run.reason)

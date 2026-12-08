@@ -538,7 +538,7 @@ class TestCustomerStatementDelivery(output_tests.TestCustomerStatementOutput):
     def test_zero_and_credit_only_customers_are_skipped(self):
         self._post(date(2026, 4, 10), self.tzs, [(-5_000, -5_000, False)])
         # The send conditions are explicit settings now: a credit-only balance fails the minimum.
-        self._enable_automation(skip_zero_balance=True, min_balance_enabled=True, min_balance_amount=0.0)
+        self._enable_automation(skip_zero_balance=True, min_balance_amount=0.01)
         delivery = self._run_cron()
         self.assertEqual(delivery.state, "skipped")
         self.assertIn("minimum positive balance", delivery.reason)
