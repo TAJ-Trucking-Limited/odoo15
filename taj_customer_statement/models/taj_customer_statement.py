@@ -10,6 +10,7 @@ class TajCustomerStatementService(models.AbstractModel):
     _description = "TAJ Customer Statement Data Service"
 
     @api.model
+    @api.private
     def generate(self, company_id, partner_id, period_start, period_end):
         """Return a JSON-ready dataset for internal Accounting use.
 

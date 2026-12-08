@@ -2,6 +2,7 @@
 from datetime import date
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import patch
 import zipfile
 
 from odoo import Command
@@ -290,6 +291,30 @@ class TestCustomerStatementOutput(TransactionCase):
         self.assertEqual(preview_action["target"], "new")
         self.assertEqual(preview_action["res_id"], wizard.id)
 
+    def test_customer_layout_and_internal_book_control(self):
+        self._april_fixture()
+        wizard = self._wizard()
+        wizard.action_generate()
+        self.assertIn("TAJ Customer Statement", wizard.preview_html)
+        self.assertIn("Draft reference", wizard.preview_html)
+        self.assertIn("Generated", wizard.preview_html)
+        self.assertIn("Net Balance Due", wizard.preview_html)
+        self.assertIn("Total Debit", wizard.preview_html)
+        self.assertIn("Total Credit", wizard.preview_html)
+        self.assertIn("Totals by Currency", wizard.preview_html)
+        self.assertNotIn("625,000.00</td>", wizard.preview_html)
+        self.assertIn("625,000.00", wizard.book_control_html)
+        self.assertIn("Internal Partner Ledger Control", wizard.book_control_html)
+        pdf_action = self.env.ref("taj_customer_statement.action_report_taj_customer_statement_pdf")
+        self.assertEqual(pdf_action.paperformat_id.orientation, "Landscape")
+        html, _kind = self.env["ir.actions.report"]._render_qweb_html(pdf_action.report_name, wizard.ids)
+        self.assertIn(b'class="page"', html)
+        self.assertIn(b'class="topage"', html)
+        self.assertNotIn(b"Internal Partner Ledger Control", html)
+        receipt = next(row for row in wizard._presentation_for_render()["rows"] if row["label"] == "Receipt")
+        self.assertEqual(receipt["components"][0]["maturity"], "")
+        self.assertEqual(receipt["components"][0]["credit"], 1_300_000)
+
     def test_credit_note_is_distinct_from_receipt(self):
         credit_lines = self._post(date(2026, 4, 15), self.tzs, [(-200, -200, False)])
         receipt = self._post(date(2026, 4, 16), self.tzs, [(-300, -300, False)])
@@ -346,7 +371,8 @@ class TestCustomerStatementOutput(TransactionCase):
     def test_report_renderers_reject_another_users_wizard_and_inactive_company(self):
         other_company = self.env.ref("base.main_company")
         accountant = new_test_user(
-            self.env, login="taj-output-accountant", groups="account.group_account_readonly",
+            self.env, login="taj-output-accountant",
+            groups="account.group_account_readonly,taj_customer_statement.group_customer_statement",
             context={"no_reset_password": True}, company_id=self.company.id,
             company_ids=[Command.set((self.company | other_company).ids)],
         )
@@ -376,3 +402,63 @@ class TestCustomerStatementOutput(TransactionCase):
             reports._render_qweb_pdf(pdf, res_ids=wizard.ids)
         with self.assertRaises(error):
             reports._render_xlsx(xlsx, wizard.ids, data=None)
+
+    def test_accountant_without_statement_role_cannot_generate(self):
+        user = new_test_user(
+            self.env, login="taj-output-accountant-without-statement", groups="account.group_account_readonly",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set(self.company.ids)],
+        )
+        with self.assertRaises(AccessError):
+            self.env["taj.customer.statement.wizard"].with_user(user).create({
+                "company_id": self.company.id, "partner_id": self.customer.id,
+                "period_start": "2026-04-01", "period_end": "2026-04-30",
+            })
+
+    def test_issue_archives_exact_files_and_a_correction_preserves_the_original(self):
+        self._april_fixture()
+        original_pdf = b"%PDF-1.4 fixture"
+        report_class = type(self.env["ir.actions.report"])
+        with patch.object(report_class, "_render_qweb_pdf", return_value=(original_pdf, "pdf")):
+            action = self._wizard().action_issue()
+        issue = self.env["taj.customer.statement.issue"].browse(action["res_id"])
+        self.assertTrue(issue.name.startswith("CS/"))
+        self.assertFalse(issue.dataset["presentation"]["is_draft"])
+        self.assertEqual(issue.dataset["presentation"]["reference"], issue.name)
+        usd = next(row for row in issue.dataset["presentation"]["currency_positions"] if row["currency"] == "USD")
+        self.assertEqual(usd["outstanding"], 250)
+        self.assertEqual(issue.with_context(bin_size=False).pdf_file, b"JVBERi0xLjQgZml4dHVyZQ==")
+        original_xlsx = issue.with_context(bin_size=False).xlsx_file
+        self.assertTrue(original_xlsx)
+        self._post(date(2026, 4, 30), self.usd, [(25_000, 10, date(2026, 5, 1))])
+        correction_wizard = self.env["taj.customer.statement.wizard"].create({
+            "company_id": self.company.id, "partner_id": self.customer.id,
+            "period_start": "2026-04-01", "period_end": "2026-04-30",
+            "correction_of_id": issue.id,
+        })
+        with patch.object(report_class, "_render_qweb_pdf", return_value=(b"%PDF-1.4 revised", "pdf")):
+            correction_action = correction_wizard.action_issue()
+        correction = issue.browse(correction_action["res_id"])
+        self.assertEqual(correction.correction_of_id, issue)
+        self.assertNotEqual(correction.name, issue.name)
+        self.assertEqual(issue.with_context(bin_size=False).xlsx_file, original_xlsx)
+        accountant = new_test_user(
+            self.env, login="taj-output-archive-accountant",
+            groups="account.group_account_readonly,taj_customer_statement.group_customer_statement",
+            context={"no_reset_password": True}, company_id=self.company.id,
+            company_ids=[Command.set(self.company.ids)],
+        )
+        self.assertEqual(issue.with_user(accountant).action_download_pdf()["target"], "download")
+        with self.assertRaises(AccessError):
+            issue.with_user(accountant).write({"name": "Altered"})
+        other_company = self.env.ref("base.main_company")
+        accountant.write({"company_ids": [Command.link(other_company.id)]})
+        binaries = self.env["ir.binary"].with_user(accountant)
+        self.assertEqual(
+            binaries._find_record(res_model=issue._name, res_id=issue.id, field="pdf_file"),
+            issue,
+        )
+        with self.assertRaises(AccessError):
+            binaries.with_context(allowed_company_ids=other_company.ids)._find_record(
+                res_model=issue._name, res_id=issue.id, field="pdf_file",
+            )

@@ -10,7 +10,7 @@
 
     <menuitem id="menu_customer_statement" name="Customer Statement"
               parent="account.menu_finance_reports" action="action_taj_customer_statement_wizard"
-              groups="account.group_account_readonly" sequence="40"/>
+              groups="taj_customer_statement.group_customer_statement" sequence="40"/>
 
     <record id="rule_customer_statement_wizard_owner" model="ir.rule">
         <field name="name">Customer Statement wizard owner and active company</field>
@@ -29,6 +29,7 @@
                         <field name="partner_id"/>
                         <field name="period_start"/>
                         <field name="period_end"/>
+                        <field name="correction_of_id" invisible="not correction_of_id"/>
                     </group>
                     <group>
                         <field name="warnings" readonly="1" invisible="not warnings"/>
@@ -36,11 +37,15 @@
                     <div class="table-responsive" invisible="not preview_html">
                         <field name="preview_html" widget="html" readonly="1" nolabel="1"/>
                     </div>
+                    <div class="table-responsive" invisible="not book_control_html">
+                        <field name="book_control_html" widget="html" readonly="1" nolabel="1"/>
+                    </div>
                 </sheet>
                 <footer>
                     <button name="action_generate" string="Generate Preview" type="object" class="btn-primary"/>
                     <button name="action_export_pdf" string="Export PDF" type="object" class="btn-secondary"/>
                     <button name="action_export_excel" string="Export Excel" type="object" class="btn-secondary"/>
+                    <button name="action_issue" string="Issue and Archive" type="object" class="btn-secondary"/>
                     <button string="Close" special="cancel" class="btn-secondary"/>
                 </footer>
             </form>
@@ -50,9 +55,9 @@
     <record id="paperformat_customer_statement" model="report.paperformat">
         <field name="name">Customer Statement A4</field>
         <field name="format">A4</field>
-        <field name="orientation">Portrait</field>
+        <field name="orientation">Landscape</field>
         <field name="margin_top">14</field>
-        <field name="margin_bottom">12</field>
+        <field name="margin_bottom">16</field>
         <field name="margin_left">12</field>
         <field name="margin_right">12</field>
         <field name="header_spacing">0</field>

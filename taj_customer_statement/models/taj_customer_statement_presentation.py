@@ -13,7 +13,7 @@ SHIPMENT_FIELDS = (
     "consignee",
 )
 POSITION_AMOUNTS = (
-    "opening", "outstanding", "due_today", "gross_overdue",
+    "opening", "debits", "credits", "allocation_effect", "outstanding", "due_today", "gross_overdue",
     "genuine_unapplied_credit", "pending_fx_clearing", "closing",
 )
 
@@ -75,7 +75,10 @@ class TajCustomerStatementPresentation(models.AbstractModel):
                 "currency_id": item["currency_id"],
                 "amount": item.get("amount", 0.0),
                 "amount_text": self._amount_text(item["amount"], item["currency_id"]),
-                "maturity": item.get("maturity") or "",
+                "debit": max(item["amount"], 0),
+                "credit": max(-item["amount"], 0),
+                "absolute_amount_text": self._amount_text(abs(item["amount"]), item["currency_id"]),
+                "maturity": (item.get("maturity") or "") if txn["kind"] == "out_invoice" else "",
             }
             for item in txn.get("items", [])
         ]

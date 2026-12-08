@@ -34,7 +34,7 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
             sheet.set_column("B:D", 21)
             sheet.set_column("E:E", 17)
             sheet.set_column("F:F", 52)
-            sheet.set_column("G:P", 20)
+            sheet.set_column("G:R", 20)
             sheet.write_string(0, 0, "TAJ Customer Statement", header)
             sheet.write_string(1, 0, "Company")
             sheet.write_string(1, 1, view["company_name"] or "", text)
@@ -45,13 +45,18 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
                 3, 1, f"{view['period_start']} - {view['period_end']}", text,
             )
 
-            row = 5
+            sheet.write_string(4, 0, "Draft reference" if view["is_draft"] else "Statement reference")
+            sheet.write_string(4, 1, view["reference"], text)
+            sheet.write_string(5, 0, "Generated")
+            sheet.write_string(5, 1, view["generated_on"], text)
+
+            row = 7
             sheet.write_string(row, 0, "Currency Positions", header)
             row += 1
             position_headers = [
                 "Currency", "Opening", "Debits", "Credits", "Allocation Effect",
                 "Outstanding", "Due Today", "Gross Overdue",
-                "Genuine Unapplied Credit", "Pending FX Clearing", "Closing",
+                "Genuine Unapplied Credit", "Pending FX Clearing", "Net Balance Due",
             ]
             for col, label in enumerate(position_headers):
                 sheet.write_string(row, col, label, header)
@@ -74,7 +79,7 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
             txn_headers = [
                 "Date", "Reference", "Type", "Currency", "Native Amount",
                 "Applied", "Maturity", "Running Position",
-            ] + [label for _key, label in SHIPMENT_COLUMNS] + ["Invoice Date"]
+            ] + [label for _key, label in SHIPMENT_COLUMNS] + ["Invoice Date", "Debit", "Credit"]
             for col, label in enumerate(txn_headers):
                 sheet.write_string(row, col, label, header)
             row += 1
@@ -110,6 +115,11 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
                             row, 4, component["amount"], money_formats[component["currency_id"]],
                         )
                         sheet.write_string(row, 6, component.get("maturity") or "", text)
+                        for col, field in ((16, "debit"), (17, "credit")):
+                            if component[field]:
+                                sheet.write_number(
+                                    row, col, component[field], money_formats[component["currency_id"]],
+                                )
                     for col, (field, _label) in enumerate(SHIPMENT_COLUMNS, start=8):
                         sheet.write_string(row, col, shipment.get(field) or "", text)
                     row += 1
@@ -123,3 +133,9 @@ class ReportTajCustomerStatementXlsx(models.AbstractModel):
         return " | ".join(
             app["note"] for app in applications if app.get("note")
         )
+
+
+class ReportTajStatementIssueXlsx(models.AbstractModel):
+    _name = "report.taj_customer_statement.report_statement_issue_xlsx"
+    _inherit = "report.taj_customer_statement.report_customer_statement_xlsx"
+    _description = "Issued Customer Statement XLSX"

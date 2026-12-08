@@ -1,12 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <template id="report_statement_issue_pdf">
+        <t t-call="taj_customer_statement.report_customer_statement_pdf"/>
+    </template>
+
     <template id="report_customer_statement_pdf">
         <t t-call="web.html_container">
             <t t-foreach="docs" t-as="o">
                 <t t-set="doc" t-value="statements[o.id]"/>
                 <t t-call="web.basic_layout">
-                    <div class="page" style="font-family: Arial, Helvetica, sans-serif;">
+                    <div class="page taj-statement-pdf">
+                        <style>
+                            .taj-statement-pdf { font: 10pt Arial, Helvetica, sans-serif; }
+                            .taj-statement-pdf h2 { font-size: 17pt; margin: 0 0 3pt; }
+                            .taj-statement-pdf h3 { font-size: 12pt; margin: 5pt 0 3pt; }
+                            .taj-statement-pdf p { margin: 0 0 5pt; }
+                            .taj-statement-pdf table { margin-bottom: 6pt; }
+                            .taj-statement-pdf .table th, .taj-statement-pdf .table td { padding: 2pt 3pt; }
+                            .taj-statement-pdf tr, .taj-statement-pdf .taj-statement-totals { page-break-inside: avoid; }
+                        </style>
                         <t t-call="taj_customer_statement.statement_body"/>
+                    </div>
+                    <div class="footer text-end" style="font-family: Arial, Helvetica, sans-serif; font-size: 10px;">
+                        <span t-out="doc['reference']"/>
+                        <span class="ms-3">Page <span class="page"/> / <span class="topage"/></span>
                     </div>
                 </t>
             </t>
@@ -14,13 +31,26 @@
     </template>
 
     <template id="statement_body">
-        <h2>TAJ Customer Statement</h2>
+        <div class="d-flex justify-content-between align-items-start">
+            <img t-if="doc.get('logo_uri')" t-att-src="doc['logo_uri']"
+                 t-att-alt="doc['company_name']" style="max-height: 48px; max-width: 180px;"/>
+            <div class="text-end ms-auto">
+                <h2>TAJ Customer Statement</h2>
+                <div t-if="doc.get('reference')">
+                    <t t-if="doc.get('is_draft')">Draft reference</t>
+                    <t t-else="">Statement reference</t>
+                    <span t-out="doc['reference']"/>
+                </div>
+            </div>
+        </div>
         <p>
             <strong t-out="doc['customer_name']"/>
             <br/>
             <span t-out="doc['company_name']"/>
             <br/>
             <span t-out="doc['period_start']"/> – <span t-out="doc['period_end']"/>
+            <br t-if="doc.get('generated_on')"/>
+            <span t-if="doc.get('generated_on')">Generated <span t-out="doc['generated_on']"/></span>
         </p>
 
         <h3>Summary by Currency</h3>
@@ -34,7 +64,7 @@
                     <th>Overdue</th>
                     <th>Unapplied Credit</th>
                     <th>Pending FX Clearing</th>
-                    <th>Closing</th>
+                    <th>Net Balance Due</th>
                 </tr>
             </thead>
             <tbody>
@@ -60,7 +90,10 @@
                 <tr>
                     <th>Accounting Date</th>
                     <th>Document</th>
-                    <th>Posted Amount / Due Date</th>
+                    <th>Currency</th>
+                    <th>Debit</th>
+                    <th>Credit</th>
+                    <th>Due Date</th>
                     <th>Settlement and Shipment Details</th>
                     <th>Running Balance</th>
                 </tr>
@@ -73,11 +106,25 @@
                         <div t-out="txn['label']"/>
                         <div t-if="txn['invoice_date']">Invoice date <span t-out="txn['invoice_date']"/></div>
                     </td>
-                    <td>
+                    <td><div t-foreach="txn['components']" t-as="component" t-out="component['currency']"/></td>
+                    <td class="text-end">
                         <div t-foreach="txn['components']" t-as="component">
-                            <span class="text-nowrap"><span t-out="component['currency']"/> <span t-out="component['amount_text']"/></span>
-                            <div t-if="component['maturity']">Due <span t-out="component['maturity']"/></div>
+                            <span t-if="component['debit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
+                            <span t-else="">&#160;</span>
                         </div>
+                    </td>
+                    <td class="text-end">
+                        <div t-foreach="txn['components']" t-as="component">
+                            <span t-if="component['credit']" class="text-nowrap" t-out="component['absolute_amount_text']"/>
+                            <span t-else="">&#160;</span>
+                        </div>
+                    </td>
+                    <td>
+                        <div t-foreach="txn['components']" t-as="component" class="text-nowrap">
+                            <span t-if="component['maturity']" t-out="component['maturity']"/>
+                            <span t-else="">&#160;</span>
+                        </div>
+                        <small t-if="len([item for item in txn['components'] if item['maturity']]) &gt; 1">Multiple installments</small>
                     </td>
                     <td>
                         <div t-foreach="txn['applications']" t-as="application" t-out="application['note']"/>
@@ -98,7 +145,46 @@
                     </td>
                 </tr>
                 <tr t-if="not doc['rows']">
-                    <td colspan="5">No transactions in this period.</td>
+                    <td colspan="8">No transactions in this period.</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div t-if="doc['currency_positions']" class="taj-statement-totals">
+            <h3>Totals by Currency</h3>
+            <table class="table table-sm table-bordered">
+                <thead>
+                    <tr>
+                        <th>Currency</th><th>Total Debit</th><th>Total Credit</th>
+                        <th>Settlement Effect</th><th>Net Balance Due</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr t-foreach="doc['currency_positions']" t-as="position">
+                        <td t-out="position['currency']"/>
+                        <td class="text-end" t-out="position['display']['debits']"/>
+                        <td class="text-end" t-out="position['display']['credits']"/>
+                        <td class="text-end" t-out="position['display']['allocation_effect']"/>
+                        <td class="text-end" t-out="position['display']['closing']"/>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </template>
+
+    <template id="book_control">
+        <h3>Internal Partner Ledger Control</h3>
+        <table class="table table-sm table-bordered">
+            <thead>
+                <tr><th>Company Currency</th><th>Opening</th><th>Total Debit</th><th>Total Credit</th><th>Closing</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td t-out="currency"/>
+                    <td t-out="amounts['opening']"/>
+                    <td t-out="amounts['debits']"/>
+                    <td t-out="amounts['credits']"/>
+                    <td t-out="amounts['closing']"/>
                 </tr>
             </tbody>
         </table>
