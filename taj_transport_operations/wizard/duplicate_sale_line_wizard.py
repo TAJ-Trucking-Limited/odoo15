@@ -1,6 +1,7 @@
 """Copy a shipment line within its order, clearing the selected cargo values."""
 from odoo import _, fields, models
 from odoo.exceptions import UserError
+from ..models.sale_order_line import _DUPLICATE_LINE_DEFERS_REQUIRED_FIELDS
 
 
 class TajTransportDuplicateSaleLineWizard(models.TransientModel):
@@ -58,6 +59,11 @@ class TajTransportDuplicateSaleLineWizard(models.TransientModel):
                 "cargo_type_id": False, "size": False,
                 "cargo_description": False, "special_handling_instructions": False,
             })
+        # The copies may leave required shipment fields empty. Saving the order
+        # reports them, so Sales fills them in on the order instead of here.
+        source = source.with_context(
+            _duplicate_line_defers_required_fields=_DUPLICATE_LINE_DEFERS_REQUIRED_FIELDS
+        )
         for offset in range(self.number_of_duplicates or 1):
             source.copy({**values, "sequence": values["sequence"] + offset})
         return {"type": "ir.actions.act_window_close"}

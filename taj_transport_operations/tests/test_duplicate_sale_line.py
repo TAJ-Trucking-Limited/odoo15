@@ -1,7 +1,7 @@
 """Sales line duplication clears only the shipment fields selected by Sales."""
 from lxml import etree
 
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.service.model import call_kw
 from odoo.tests import TransactionCase, tagged
 from odoo.tests.common import new_test_user
@@ -231,3 +231,18 @@ class TestDuplicateSaleLine(TransactionCase):
         self.assertEqual(len(files), 1)
         self.assertFalse(files.container_num)
         self.assertEqual(files.bill_of_lading, "BL-DUPLICATE")
+
+    def test_duplicate_skips_required_fields_until_the_order_is_saved(self):
+        self.env.company.transport_required_shipment_fields = [
+            "container_num", "weight", "cargo_type_id", "cargo_description",
+        ]
+        for mode in ("container", "all"):
+            with self.subTest(mode=mode):
+                duplicate = self._duplicate(mode)
+                self.assertFalse(duplicate.container_num)
+                self.assertFalse(duplicate.weight)
+        # The empty required fields block the next save of the order.
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            self.order.write({"note": "Saved after duplicating"})
+        with self.assertRaises(ValidationError), self.env.cr.savepoint():
+            duplicate.write({"special_handling_instructions": "Edited"})

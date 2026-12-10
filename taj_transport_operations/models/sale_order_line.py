@@ -10,6 +10,9 @@ from .transport_settings import CONFIGURABLE_SHIPMENT_FIELDS
 _CONFIRMED_PRICE_WRITE = object()
 # Only the confirmation warning's Proceed button can supply this object.
 _CONFIRM_MISSING_SHIPMENT_FIELDS = object()
+# Only the Duplicate Line wizard can supply this object. Its copies may keep
+# required shipment fields empty; the next save of the order checks them.
+_DUPLICATE_LINE_DEFERS_REQUIRED_FIELDS = object()
 
 
 class SaleOrderLine(models.Model):
@@ -52,6 +55,8 @@ class SaleOrderLine(models.Model):
         if (
             self.env.context.get("_confirm_missing_shipment_fields")
             is _CONFIRM_MISSING_SHIPMENT_FIELDS
+            or self.env.context.get("_duplicate_line_defers_required_fields")
+            is _DUPLICATE_LINE_DEFERS_REQUIRED_FIELDS
         ):
             return
         missing = self._missing_required_shipment_fields()
