@@ -88,8 +88,6 @@
                 </group>
             </xpath>
             <xpath expr="//field[@name='order_line']/list/field[@name='name']" position="after">
-                <field name="transport_planned_departure_at" optional="hide" invisible="display_type not in [False, 'product']" options="{'numeric': True}"/>
-                <field name="transport_planned_arrival_at" optional="hide" invisible="display_type not in [False, 'product']" options="{'numeric': True}"/>
                 <field name="cargo_type_id"
                        options="{'no_create': True, 'no_create_edit': True}"
                        optional="show" invisible="display_type not in [False, 'product']"/>
@@ -174,8 +172,10 @@
             <xpath expr="//field[@name='order_line']/list/field[@name='discount']" position="attributes">
                 <attribute name="optional">hide</attribute>
             </xpath>
+            <!-- Shown only when Transport Settings marks File Name as required. -->
             <xpath expr="//field[@name='order_line']/list/field[@name='file_name']" position="attributes">
-                <attribute name="optional">hide</attribute>
+                <attribute name="optional"/>
+                <attribute name="column_invisible">'file_name' not in (parent.transport_required_shipment_fields or [])</attribute>
             </xpath>
             <xpath expr="//field[@name='order_line']/list/field[@name='srn']" position="attributes">
                 <attribute name="optional">hide</attribute>

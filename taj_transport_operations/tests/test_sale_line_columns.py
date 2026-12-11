@@ -244,6 +244,22 @@ class TestSaleLineColumns(TransactionCase):
         self.assertEqual(len(line_popup.xpath(".//field[@name='analytic_account_id']")), 1)
         self.assertEqual(len(columns.xpath("field[@name='analytic_account_id']")), 1)
 
+    def test_order_lines_list_hides_unused_file_name_and_planned_dates(self):
+        view = self.env["sale.order"].get_view(
+            view_id=self.env.ref("sale.view_order_form").id,
+            view_type="form",
+        )
+        columns = etree.fromstring(view["arch"]).xpath("//field[@name='order_line']/list")[0]
+        for name in ("transport_planned_departure_at", "transport_planned_arrival_at"):
+            self.assertFalse(columns.xpath("field[@name='%s']" % name), name)
+        # File Name stays fillable inline when Transport Settings requires it.
+        file_name = columns.xpath("field[@name='file_name']")[0]
+        self.assertFalse(file_name.get("optional"))
+        self.assertEqual(
+            file_name.get("column_invisible"),
+            "'file_name' not in (parent.transport_required_shipment_fields or [])",
+        )
+
     def test_fleet_vehicle_list_shows_transport_availability_and_last_activity(self):
         fleet_user = new_test_user(
             self.env,
