@@ -10,7 +10,6 @@ from .navirec_api import (
     DEFAULT_API_URL,
     NavirecAPIError,
     NavirecClient,
-    public_navirec_error,
     vehicle_uuid_from_url,
 )
 
@@ -246,7 +245,6 @@ class FleetVehicle(models.Model):
             token=token,
             version=params.get_param("fleet_navirec.api_version") or None,
             timezone=params.get_param("fleet_navirec.timezone") or None,
-            user_id=params.get_param("fleet_navirec.integration_user_id") or None,
         )
 
     @staticmethod
@@ -489,9 +487,9 @@ class FleetVehicle(models.Model):
         """Resolve human-readable names without making state sync fragile.
 
         Priority: Navirec Area/POI -> cached nearby name -> nearby Navirec trip
-        address -> optional Navirec reverse geocoder -> coordinates in the
-        display layer. Vehicle Events are intentionally excluded because the
-        live integration token rejects its documented filters.
+        address -> coordinates in the display layer. Vehicle Events and
+        Navirec's reverse geocoder are excluded because the integration token
+        is refused by /vehicle_events/ (HTTP 400) and /configuration/ (HTTP 401).
         """
         params = self.env["ir.config_parameter"].sudo()
         enabled = str(
@@ -568,95 +566,6 @@ class FleetVehicle(models.Model):
             )
             if address:
                 names[uuid] = address
-
-        needs_geocode = [
-            state
-            for state in needs_trip_lookup
-            if self._navirec_state_uuid(state) not in names
-        ]
-        if not needs_geocode:
-            return names
-
-        geocode = self._navirec_reverse_geocode_states(
-            client,
-            needs_geocode,
-            account_id=account_id,
-        )
-        names.update(geocode)
-        return names
-
-    @classmethod
-    def _navirec_reverse_geocode_states(cls, client, states, account_id=None):
-        """Resolve names from Navirec's geocoder for points nothing else matched.
-
-        One configuration lookup per sync. Points within 250 m share one
-        reverse lookup. A geocoder failure leaves those vehicles on coordinates.
-        ponytail: worst case is one reverse call per vehicle that moved more
-        than 250 m. Upgrade path: a batch reverse endpoint if Navirec adds one.
-        """
-        get_context = getattr(client, "get_geocoding_context", None)
-        reverse = getattr(client, "reverse_geocode", None)
-        if not get_context or not reverse:
-            return {}
-        try:
-            context = get_context(account_id=account_id)
-        except NavirecAPIError as exc:
-            log = _logger.info if exc.status_code == 403 else _logger.warning
-            log("Navirec reverse geocoding unavailable: %s", exc)
-            client.geocode_error = public_navirec_error(exc)
-            return {}
-        if (
-            not isinstance(context, tuple)
-            or len(context) != 2
-            or not isinstance(context[1], dict)
-        ):
-            return {}
-        base_url, query_params = context
-        names = {}
-        # (lon, lat, address or False). False remembers a lookup with no address.
-        attempted = []
-        for state in states:
-            uuid = cls._navirec_state_uuid(state)
-            coords = ((state.get("location") or {}).get("coordinates") or [])
-            if not uuid or not cls._valid_coordinates(coords):
-                continue
-            lon, lat = float(coords[0]), float(coords[1])
-            reused = False
-            for previous_lon, previous_lat, previous_address in attempted:
-                if cls._navirec_distance_m(
-                    lon, lat, previous_lon, previous_lat
-                ) > 250.0:
-                    continue
-                if previous_address:
-                    names[uuid] = previous_address
-                reused = True
-                break
-            if reused:
-                continue
-            try:
-                address = reverse(lon, lat, base_url, query_params)
-            except NavirecAPIError as exc:
-                _logger.warning(
-                    "Navirec reverse geocoding stopped: %s",
-                    exc,
-                )
-                client.geocode_error = public_navirec_error(exc)
-                break
-            if not isinstance(address, str):
-                address = False
-            else:
-                address = address.strip() or False
-            attempted.append((lon, lat, address))
-            if address:
-                names[uuid] = address
-        if attempted and not names and not getattr(client, "geocode_error", None):
-            client.geocode_error = "Navirec geocoder returned no address"
-        _logger.info(
-            "Navirec reverse geocode: unresolved=%s named=%s lookups=%s",
-            len(states),
-            len(names),
-            len(attempted),
-        )
         return names
 
     @staticmethod
@@ -1035,7 +944,6 @@ class FleetVehicle(models.Model):
             started_at,
             "success",
             records_updated=updated,
-            message=getattr(client, "geocode_error", None) or None,
         )
 
     def action_navirec_sync_now(self):

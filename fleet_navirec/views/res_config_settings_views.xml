@@ -14,10 +14,6 @@
                     <setting string="Account ID">
                         <field name="navirec_account_id"/>
                     </setting>
-                    <setting string="Integration User UUID"
-                        help="Optional. Auto-read from the API token user_id when present. Otherwise enter the UUID of the user that owns this integration token, not an administrator.">
-                        <field name="navirec_integration_user_id"/>
-                    </setting>
                     <setting string="API URL">
                         <field name="navirec_api_url"/>
                     </setting>
@@ -30,7 +26,7 @@
                         <span class="ms-2">hours</span>
                     </setting>
                     <setting string="Human-readable Navirec locations"
-                        help="Prefer active Navirec Area / POI names, then nearby Navirec trip addresses, then Navirec's optional reverse geocoder. GPS sync falls back to coordinates if no reliable human-readable location is available.">
+                        help="Prefer active Navirec Area / POI names, then nearby Navirec trip addresses. GPS sync falls back to coordinates if neither is available.">
                         <field name="navirec_use_area_names"/>
                     </setting>
                     <setting string="Vehicle deep links"

@@ -54,21 +54,17 @@ public geocoding service.
   integration-token tests on 2026-09-26 returned HTTP 400 for the documented
   `vehicle`, `vehicles`, and `account` filters. The API helper remains isolated
   for future use if Navirec confirms a supported integration-token contract.
-- If Areas and trips still have no nearby address, the module can ask Navirec's
-  own reverse geocoder (`/configuration/` supplies the account geocoding key;
-  `GET <geocoding_api_url>/reverse/` returns `formatted_address`). This is an
-  optional fallback because the current integration token receives HTTP 403 from
-  `/configuration/`. The key is not stored in the module or in git.
-- Trip distance checks avoid displaying a readable but stale/wrong address from
-  an older stop elsewhere. A geocoded name is kept only while the vehicle stays
-  within 250 meters, and identical nearby points in one sync share a single
-  reverse lookup.
+- Navirec's reverse geocoder is not used. Its key comes only from
+  `/configuration/`, which refuses the TAJ integration token (HTTP 403 in
+  September 2026, HTTP 401 on 2026-12-11). See "Reverse geocoder removed" below.
+- Trip distance checks avoid displaying a readable but wrong address from an
+  earlier stop elsewhere.
 - A human-readable name is cached while the vehicle remains within 250 meters,
   which avoids unnecessary fallback calls for parked vehicles/GPS jitter.
 - Manual **Sync Navirec** and scheduled state synchronization use the same
   enrichment path.
-- If Areas, trips, or the optional Navirec geocoder are unavailable, GPS
-  synchronization still succeeds and coordinates remain the final fallback.
+- If Areas or trips are unavailable, or neither gives a name, GPS
+  synchronization still succeeds and coordinates are shown.
 
 ### Navirec links
 
@@ -150,9 +146,8 @@ Fleet -> Configuration -> Settings -> Navirec:
 4. Test Connection.
 5. Match Vehicles Now, then run Mapping Audit.
 6. Sync All Now and inspect Navirec Sync Logs.
-7. Optionally enable Human-readable Navirec locations. The module will prefer
-   Navirec Areas/POIs, then nearby trip addresses, then Navirec's optional
-   reverse geocoder.
+7. Optionally enable Human-readable Navirec locations. The module prefers
+   Navirec Areas/POIs, then nearby trip addresses, then coordinates.
 8. Optionally configure a verified vehicle deep-link template containing
    `{uuid}`.
 
@@ -182,9 +177,9 @@ These are not safe to invent in code and are not Phase-1 connector defects:
   attachment format. Current delivery is HTML email/report preview.
 - The exact Navirec vehicle-specific web route. Configure the deep-link template
   only after verifying it in the client's Navirec web account.
-- Whether Navirec's reverse geocoder is enabled for the integration user.
-  The module reads `services.geocoding` from `/configuration/` and does not
-  call a public geocoding service.
+- Whether every truck needs a street address. That requires Navirec to grant
+  the integration user `/configuration/` access, or a third-party geocoder that
+  receives truck coordinates.
 - Final Operations approval of truck/trailer/driver master-data quality.
 - Real external email delivery confirmation in a non-neutralized mail environment.
 
@@ -236,46 +231,25 @@ and retry behavior.
 
 - `19.0.1.2.9` uses Navirec's verified live vehicle deep-link by default and
   treats reverse-geocoder failure as optional during a successful manual GPS
-  refresh. Coordinates remain visible when no Area/Trip readable name exists;
-  geocoding permission diagnostics remain available through Test Connection/logs.
+  refresh. Coordinates remain visible when no Area/Trip readable name exists.
 
 - `19.0.1.2.8` disables automatic Vehicle Events enrichment after live staging
   proved that TAJ's integration token receives HTTP 400 for all tested documented
   event scopes (`vehicle`, `vehicles`, and `account`). Production readable-location
   sync therefore no longer calls `/vehicle_events/`; the isolated client helper
   remains available for future contract verification.
-- Geocoding configuration always sends both the configured Account ID and
-  the owner of the current API token. A UUID `user_id` from that same token
-  can supply the routing hint; this does NOT authenticate the token locally.
-  Navirec authenticates the unchanged token on every request.
-- For tokens without that claim, set **Integration User UUID** in Fleet
-  settings to the owner of this integration token. Do not enter an admin's
-  UUID or a different integration user's UUID. Conflicting token/setting
-  identities are rejected before any request.
-- No users list is searched to guess an owner. The client never retries a
-  denied configuration call with another user or by dropping account scope.
-  A real 403 remains a Navirec permission/configuration issue. Confirm access
-  with Navirec; base GPS permission does not establish geocoding permission.
-- Test Connection now reports optional Area/geocoding-configuration failures
-  separately from a successful base connector check. It does not perform a
-  reverse lookup or send a report.
-- Reverse requests are restricted to the approved Navirec HTTPS geocoding
-  host and never follow redirects with tokens/keys.
 
-### Read-only staging diagnosis
+## Reverse geocoder removed (19.0.1.5.6)
 
-Run in a **fresh Odoo shell** on the `19_upgrade` staging database after the
-module upgrade (not in a shell with unsaved work):
+The reverse-geocoder fallback, the **Integration User UUID** setting, the
+geocoding check in Test Connection and `scripts/diagnose_readable_location.py`
+are removed. The geocoder needs a key from `/configuration/`, and Navirec
+refuses the TAJ integration token there (HTTP 401 on 2026-12-11). Each state
+sync called it and failed, so every sync result showed a warning although
+GPS data synchronized correctly.
 
-```python
-exec(open('/home/odoo/src/user/fleet_navirec/scripts/diagnose_readable_location.py').read())
-```
-
-The script uses vehicle 39 by default and performs only bounded authenticated
-GET requests. It records that Vehicle Events enrichment is disabled, resolves
-configuration using the token owner, and attempts at most one reverse lookup.
-It never prints tokens, geocoding keys, headers, or full configuration payloads;
-it sends no email and writes no Odoo records. Set `NAVIREC_DIAG_VEHICLE_ID` in
-the shell environment to diagnose a different vehicle. Results from mocked
-unit tests are not live Navirec acceptance and are not an Odoo integration-suite
-pass. Final UAT still requires both the live result and the Odoo test suite.
+Readable names come from Navirec Areas/POIs and nearby trip addresses, then
+coordinates. The `fleet_navirec.integration_user_id` system parameter is unused
+and can stay in the database. To restore the geocoder, Navirec must first grant
+the integration user `/configuration/` access; the removed code is in git
+history before 19.0.1.5.6.
